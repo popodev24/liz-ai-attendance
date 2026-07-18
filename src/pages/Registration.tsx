@@ -10,6 +10,9 @@ type Status =
   | { kind: 'success'; name: string }
   | { kind: 'error'; message: string };
 
+// Postgres unique_violation error code
+const UNIQUE_VIOLATION_CODE = '23505';
+
 export default function Registration() {
   const [fullName, setFullName] = useState('');
   const [idNumber, setIdNumber] = useState('');
@@ -21,31 +24,62 @@ export default function Registration() {
     idNumber.trim().length > 0 &&
     (role === 'Student' || role === 'Staff');
 
-  async function handleSubmit(e: FormEvent) {
+ async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (!isValid || status.kind === 'loading') return;
 
     setStatus({ kind: 'loading' });
 
+    const trimmedIdNumber = idNumber.trim();
+    const trimmedFullName = fullName.trim();
+
+    // Pre-check: has this ID / Employee Number already registered?
+    const { data: existingPerson, error: lookupError } = await supabase
+      .from('people')
+      .select('id')
+      .eq('student_number', trimmedIdNumber)
+      .maybeSingle();
+
+    if (lookupError) {
+      setStatus({ kind: 'error', message: lookupError.message });
+      return;
+    }
+
+    if (existingPerson) {
+      setStatus({ kind: 'error', message: 'You are already registered.' });
+      return;
+    }
+
     const { error } = await supabase
       .from('people')
       .insert({
-        full_name: fullName.trim(),
-        id_number: idNumber.trim(),
+        full_name: trimmedFullName,
+        student_number: trimmedIdNumber,
         role,
       });
 
     if (error) {
+      // Catch duplicate registrations however Postgres reports them,
+      // whether via error code or the raw constraint message.
+      const isDuplicate =
+        error.code === '23505' ||
+        error.message?.toLowerCase().includes('duplicate key') ||
+        error.message?.toLowerCase().includes('unique constraint');
+
+      if (isDuplicate) {
+        setStatus({ kind: 'error', message: 'You are already registered.' });
+        return;
+      }
+
       setStatus({ kind: 'error', message: error.message });
       return;
     }
 
-    setStatus({ kind: 'success', name: fullName.trim() });
+    setStatus({ kind: 'success', name: trimmedFullName });
     setFullName('');
     setIdNumber('');
     setRole('');
   }
-
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center px-4 py-10">
       <div className="w-full max-w-md">
@@ -159,7 +193,7 @@ export default function Registration() {
               <div className="flex items-start gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-sm">
                 <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
                 <span>
-                  Registration failed. {status.message}
+                  {status.message}
                 </span>
               </div>
             )}
