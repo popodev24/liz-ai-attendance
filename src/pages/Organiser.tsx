@@ -83,7 +83,7 @@ type AttendeeRecord = {
   } | null;
 };
 
-const REQUIRED_PASSCODE = '1234';
+const REQUIRED_PASSCODE = 'BankRose888';
 const QR_ROTATION_INTERVAL_MS = 15000; // 15 seconds
 
 export default function Organiser() {
@@ -414,7 +414,7 @@ export default function Organiser() {
                       setPasscode(e.target.value);
                       if (passcodeError) setPasscodeError('');
                     }}
-                    placeholder="Enter passcode (default: 1234)"
+                    placeholder="Enter passcode"
                     autoFocus
                     required
                     className="w-full pl-11 pr-4 py-3 rounded-xl border border-slate-700 bg-slate-800 text-white text-sm placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-navy-500 focus:border-navy-500 transition"
