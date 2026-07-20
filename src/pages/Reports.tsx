@@ -20,7 +20,8 @@ type ReportStatus =
 type StudentAttendance = {
   full_name: string;
   student_number: string;
-  attended: number;
+  presentCount: number;
+  checkinOnlyCount: number;
   totalSessions: number;
   percentage: number;
 };
@@ -31,7 +32,6 @@ export default function Reports() {
   const [loadingModules, setLoadingModules] = useState(true);
   const [status, setStatus] = useState<ReportStatus>({ kind: 'idle' });
 
-  // Load the distinct list of module / session names for the dropdown
   useEffect(() => {
     async function loadModuleNames() {
       setLoadingModules(true);
@@ -61,24 +61,20 @@ export default function Reports() {
     setStatus({ kind: 'loading' });
 
     try {
-      // 1. Get every ended session that belongs to this module.
-      // Sessions still marked active=true (e.g. abandoned test runs) are excluded.
       const { data: sessions, error: sessionsError } = await supabase
         .from('sessions')
         .select('id')
         .eq('session_name', selectedModule)
         .eq('active', false);
-        
 
       if (sessionsError) throw new Error(sessionsError.message);
       if (!sessions || sessions.length === 0) {
-        throw new Error('No sessions found for this module.');
+        throw new Error('No completed sessions found for this module.');
       }
 
       const sessionIds = sessions.map((s) => s.id);
       const totalSessions = sessionIds.length;
 
-      // 2. Get every registered student
       const { data: students, error: studentsError } = await supabase
         .from('people')
         .select('id, full_name, student_number, role')
@@ -89,37 +85,41 @@ export default function Reports() {
         throw new Error('No registered students found.');
       }
 
-      // 3. Get every check-in across those sessions
       const { data: checkins, error: checkinsError } = await supabase
         .from('checkins')
-        .select('person_id, session_id')
+        .select('person_id, session_id, status')
         .in('session_id', sessionIds);
 
       if (checkinsError) throw new Error(checkinsError.message);
 
-      // 4. Count attendance per student
-      const attendanceCount = new Map<string, number>();
+      const presentCounts = new Map<string, number>();
+      const checkinOnlyCounts = new Map<string, number>();
+
       (checkins ?? []).forEach((c) => {
-        attendanceCount.set(c.person_id, (attendanceCount.get(c.person_id) ?? 0) + 1);
+        if (c.status === 'present') {
+          presentCounts.set(c.person_id, (presentCounts.get(c.person_id) ?? 0) + 1);
+        } else if (c.status === 'checked_in') {
+          checkinOnlyCounts.set(c.person_id, (checkinOnlyCounts.get(c.person_id) ?? 0) + 1);
+        }
       });
 
-      // 5. Build the report rows
       const report: StudentAttendance[] = students.map((student) => {
-        const attended = attendanceCount.get(student.id) ?? 0;
-        const percentage = Math.round((attended / totalSessions) * 100);
+        const presentCount = presentCounts.get(student.id) ?? 0;
+        const checkinOnlyCount = checkinOnlyCounts.get(student.id) ?? 0;
+        const percentage = Math.round((presentCount / totalSessions) * 100);
+
         return {
           full_name: student.full_name,
           student_number: student.student_number,
-          attended,
+          presentCount,
+          checkinOnlyCount,
           totalSessions,
           percentage,
         };
       });
 
-      // 6. Sort descending by percentage
       report.sort((a, b) => b.percentage - a.percentage);
 
-      // 7. Build the Excel file with color coding
       await downloadExcel(selectedModule, report);
 
       setStatus({ kind: 'idle' });
@@ -139,12 +139,12 @@ export default function Reports() {
       { header: 'Rank', key: 'rank', width: 8 },
       { header: 'Full Name', key: 'full_name', width: 28 },
       { header: 'Student Number', key: 'student_number', width: 20 },
-      { header: 'Sessions Attended', key: 'attended', width: 18 },
+      { header: 'Full Attendance (Checked Out)', key: 'presentCount', width: 28 },
+      { header: 'Incomplete (Check-In Only)', key: 'checkinOnlyCount', width: 26 },
       { header: 'Total Sessions', key: 'totalSessions', width: 16 },
       { header: 'Attendance %', key: 'percentage', width: 14 },
     ];
 
-    // Style the header row
     sheet.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
     sheet.getRow(1).fill = {
       type: 'pattern',
@@ -158,17 +158,17 @@ export default function Reports() {
         rank: index + 1,
         full_name: row.full_name,
         student_number: row.student_number,
-        attended: row.attended,
+        presentCount: row.presentCount,
+        checkinOnlyCount: row.checkinOnlyCount,
         totalSessions: row.totalSessions,
         percentage: `${row.percentage}%`,
       });
 
-      // Color coding: >=50 green, 30-49 orange, <30 red
-      let fillColor = 'FFC6EFCE'; // green
-      if (row.percentage < 30) {
-        fillColor = 'FFFFC7CE'; // red
-      } else if (row.percentage < 50) {
-        fillColor = 'FFFFE699'; // orange
+      let fillColor = 'FFC6EFCE';
+      if (row.percentage < 50) {
+        fillColor = 'FFFFC7CE';
+      } else if (row.percentage < 75) {
+        fillColor = 'FFFFE699';
       }
 
       excelRow.eachCell((cell) => {
@@ -191,7 +191,6 @@ export default function Reports() {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center px-4 py-10">
       <div className="w-full max-w-md">
-        {/* Brand */}
         <div className="flex flex-col items-center mb-8">
           <div className="w-14 h-14 rounded-2xl bg-navy-700 flex items-center justify-center shadow-lg shadow-navy-900/20 mb-4">
             <GraduationCap className="w-7 h-7 text-white" strokeWidth={2} />
@@ -206,7 +205,7 @@ export default function Reports() {
             Generate Attendance Report
           </h2>
           <p className="text-sm text-slate-500 mb-6">
-            Select a module to download an attendance percentage report.
+            Select a module to download a full Excel attendance percentage report.
           </p>
 
           <div className="space-y-5">
@@ -254,7 +253,7 @@ export default function Reports() {
               ) : (
                 <>
                   <FileSpreadsheet className="w-5 h-5" />
-                  Download Report
+                  Download Excel Report
                 </>
               )}
             </button>
