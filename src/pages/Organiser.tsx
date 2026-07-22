@@ -148,7 +148,7 @@ export default function Organiser() {
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
-  const rotationTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const rotationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Auto-dismiss toast after 6 seconds
   useEffect(() => {
