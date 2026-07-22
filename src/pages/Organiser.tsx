@@ -5,7 +5,6 @@ import {
   GraduationCap,
   BarChart2,
   Lock,
-  KeyRound,
   Play,
   QrCode,
   Pause,
@@ -20,6 +19,13 @@ import {
   UserCheck,
   Home,
   FileSpreadsheet,
+  UserPlus,
+  BookOpen,
+  Eye,
+  EyeOff,
+  X,
+  CheckCircle,
+  HelpCircle,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 
@@ -27,7 +33,6 @@ import { supabase } from '../lib/supabase';
 function formatTime(iso: string | null): string {
   if (!iso) return '--:--:--';
 
-  // Ensure UTC string format so Date doesn't treat it as local machine time
   let utcString = iso;
   if (!utcString.endsWith('Z') && !utcString.includes('+')) {
     utcString += 'Z';
@@ -44,13 +49,19 @@ function formatTime(iso: string | null): string {
   }).format(date);
 }
 
+// Full masking helper: converts every character to an asterisk (e.g. BR123456 -> ********)
+function maskId(id: string): string {
+  if (!id) return '';
+  return '*'.repeat(id.length);
+}
+
 // Cross-browser dual-fallback UUIDv4 / Token Generator
 function generateToken(): string {
   if (typeof window !== 'undefined' && window.crypto && typeof window.crypto.randomUUID === 'function') {
     try {
       return window.crypto.randomUUID();
     } catch {
-      // Fallback if environment crypto fails
+      // Fallback
     }
   }
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
@@ -64,6 +75,8 @@ type Session = {
   id: string;
   session_name: string;
   organiser_name: string;
+  teacher_id?: string;
+  module_code?: string;
   started_at: string;
   active: boolean;
   current_qr_token: string;
@@ -83,18 +96,50 @@ type AttendeeRecord = {
   } | null;
 };
 
-const REQUIRED_PASSCODE = 'BankRose888';
-const QR_ROTATION_INTERVAL_MS = 15000; // 15 seconds
+type TeacherProfile = {
+  teacher_id: string;
+  first_name: string;
+  last_name: string;
+  status: 'approved' | 'pending' | 'rejected';
+};
+
+type ToastNotification = {
+  type: 'success' | 'info' | 'error';
+  title: string;
+  message: string;
+} | null;
+
+const QR_ROTATION_INTERVAL_MS = 15000;
 
 export default function Organiser() {
-  // Passcode Auth State
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [passcode, setPasscode] = useState('');
-  const [passcodeError, setPasscodeError] = useState('');
+  const [portalMode, setPortalMode] = useState<'choose' | 'register' | 'login' | 'active'>('choose');
+
+  // Direct Input Refs for Instant Unflickering Masking
+  const loginPasswordRef = useRef<HTMLInputElement>(null);
+  const regPasswordRef = useRef<HTMLInputElement>(null);
+
+  // Input Security States
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [showRegPassword, setShowRegPassword] = useState(false);
+  const [authError, setAuthError] = useState('');
+  
+  // Registration Form State
+  const [regFirstName, setRegFirstName] = useState('');
+  const [regLastName, setRegLastName] = useState('');
+  const [regModulesStr, setRegModulesStr] = useState('');
+
+  // Toast Notification & Confirmation Modal States
+  const [toast, setToast] = useState<ToastNotification>(null);
+  const [showEndConfirmModal, setShowEndConfirmModal] = useState(false);
+
+  // Active Lecturer State & Metrics
+  const [authenticatedTeacher, setAuthenticatedTeacher] = useState<TeacherProfile | null>(null);
+  const [assignedModules, setAssignedModules] = useState<string[]>([]);
+  const [selectedModule, setSelectedModule] = useState('');
+  const [totalLecturerSessions, setTotalLecturerSessions] = useState(0);
+  const [moduleSessionCounts, setModuleSessionCounts] = useState<Record<string, number>>({});
 
   // Session & Stage State
-  const [moduleName, setModuleName] = useState('');
-  const [lecturerName, setLecturerName] = useState('');
   const [currentSession, setCurrentSession] = useState<Session | null>(null);
   const [sessionStage, setSessionStage] = useState<SessionStage>('paused');
   
@@ -103,27 +148,207 @@ export default function Organiser() {
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState('');
 
-  // Rotation Timer Reference
   const rotationTimerRef = useRef<NodeJS.Timeout | null>(null);
 
-  // 1. Passcode Authentication
-  function handlePasscodeSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (passcode.trim() === REQUIRED_PASSCODE) {
-      setIsAuthenticated(true);
-      setPasscodeError('');
+  // Auto-dismiss toast after 6 seconds
+  useEffect(() => {
+    if (toast) {
+      const timer = setTimeout(() => setToast(null), 6000);
+      return () => clearTimeout(timer);
+    }
+  }, [toast]);
+
+  // 1. One-Time Teacher Registration Handler
+ async function handleRegisterSubmit(e: React.FormEvent) {
+  e.preventDefault();
+  setAuthError('');
+  setLoading(true);
+
+  const rawRegId = regPasswordRef.current?.value || '';
+  const cleanId = rawRegId.trim().toUpperCase().replace(/\s+/g, '');
+
+  if (cleanId.length > 8) {
+    setAuthError('Teacher ID must not exceed 8 characters.');
+    setLoading(false);
+    return;
+  }
+
+  try {
+    const isAutoApproved = cleanId.startsWith('BR');
+    const initialStatus = isAutoApproved ? 'approved' : 'pending';
+
+    const { data: newTeacherRow, error: tError } = await supabase
+      .from('teachers')
+      .insert([
+        {
+          teacher_id: cleanId,
+          first_name: regFirstName.trim(),
+          last_name: regLastName.trim(),
+          status: initialStatus,
+        },
+      ])
+      .select('approval_token')
+      .single();
+
+    if (tError) {
+      if (tError.code === '23505') {
+        setAuthError('This Teacher ID is already registered. Please proceed to Start Session.');
+      } else {
+        setAuthError(`Registration failed: ${tError.message}`);
+      }
+      setLoading(false);
+      return;
+    }
+
+    const modulesArray = regModulesStr
+      .split(',')
+      .map((m) => m.trim().toUpperCase())
+      .filter(Boolean);
+
+    if (modulesArray.length > 0) {
+      const moduleRows = modulesArray.map((mCode) => ({
+        teacher_id: cleanId,
+        module_code: mCode,
+      }));
+      await supabase.from('teacher_modules').insert(moduleRows);
+    }
+
+    // Trigger admin notification if status is pending
+    if (initialStatus === 'pending' && newTeacherRow?.approval_token) {
+      await fetch('/.netlify/functions/notify-admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          first_name: regFirstName.trim(),
+          last_name: regLastName.trim(),
+          teacher_id: cleanId,
+          approval_token: newTeacherRow.approval_token,
+        }),
+      });
+    }
+
+    if (isAutoApproved) {
+      setToast({
+        type: 'success',
+        title: 'Account Automatically Approved!',
+        message: 'Rosebank Braam ID recognized. You may now enter your passcode to start a session.',
+      });
     } else {
-      setPasscodeError('Incorrect passcode. Please try again.');
+      setToast({
+        type: 'info',
+        title: 'Registration Submitted',
+        message: 'Your account is pending admin approval verification.',
+      });
+    }
+
+    setRegFirstName('');
+    setRegLastName('');
+    if (regPasswordRef.current) regPasswordRef.current.value = '';
+    setRegModulesStr('');
+    setPortalMode('login');
+    setTimeout(() => {
+      if (loginPasswordRef.current) loginPasswordRef.current.value = cleanId;
+    }, 50);
+  } catch (err) {
+    console.error('Registration error:', err);
+    setAuthError('An unexpected error occurred during registration.');
+  } finally {
+    setLoading(false);
+  }
+}
+
+  // 2. Authenticate Teacher ID & Load Session Metrics
+  async function handleTeacherLookup(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError('');
+    setLoading(true);
+
+    const rawLoginId = loginPasswordRef.current?.value || '';
+    const cleanId = rawLoginId.trim().toUpperCase().replace(/\s+/g, '');
+
+    if (!cleanId) {
+      setAuthError('Please enter your Teacher ID.');
+      setLoading(false);
+      return;
+    }
+
+    if (cleanId.length > 8) {
+      setAuthError('Teacher ID cannot exceed 8 characters.');
+      setLoading(false);
+      return;
+    }
+
+    try {
+      const { data: tData, error: tError } = await supabase
+        .from('teachers')
+        .select('teacher_id, first_name, last_name, status')
+        .eq('teacher_id', cleanId)
+        .single();
+
+      if (tError || !tData) {
+        setAuthError('Teacher ID not found. Please register first.');
+        setLoading(false);
+        return;
+      }
+
+      if (tData.status === 'pending') {
+        setAuthError('Your account is currently pending Admin approval.');
+        setLoading(false);
+        return;
+      }
+
+      if (tData.status === 'rejected') {
+        setAuthError('Account unauthorized or revoked. Please contact Admin.');
+        setLoading(false);
+        return;
+      }
+
+      const { data: mData } = await supabase
+        .from('teacher_modules')
+        .select('module_code')
+        .eq('teacher_id', cleanId);
+
+      const { count: totalSessionsCount } = await supabase
+        .from('sessions')
+        .select('*', { count: 'exact', head: true })
+        .eq('teacher_id', cleanId);
+
+      const { data: moduleSessionsData } = await supabase
+        .from('sessions')
+        .select('module_code')
+        .eq('teacher_id', cleanId);
+
+      const countsMap: Record<string, number> = {};
+      moduleSessionsData?.forEach((row) => {
+        if (row.module_code) {
+          countsMap[row.module_code] = (countsMap[row.module_code] || 0) + 1;
+        }
+      });
+
+      const mods = mData ? mData.map((m) => m.module_code) : [];
+      
+      setAuthenticatedTeacher(tData as TeacherProfile);
+      setAssignedModules(mods);
+      if (mods.length > 0) setSelectedModule(mods[0]);
+      
+      setTotalLecturerSessions(totalSessionsCount || 0);
+      setModuleSessionCounts(countsMap);
+
+      setPortalMode('active');
+    } catch (err) {
+      console.error('Authentication error:', err);
+      setAuthError('Failed to authenticate ID. Please check connection.');
+    } finally {
+      setLoading(false);
     }
   }
 
-  // 2. Fetch Check-ins and Subscribe to Realtime INSERT & UPDATE
+  // 3. Realtime Checkins Sync
   useEffect(() => {
     if (!currentSession?.id) return;
 
     let isMounted = true;
 
-    // Helper to fetch full record with nested people details
     async function fetchSingleCheckin(checkinId: string): Promise<AttendeeRecord | null> {
       const { data, error } = await supabase
         .from('checkins')
@@ -141,14 +366,10 @@ export default function Organiser() {
         .eq('id', checkinId)
         .single();
 
-      if (error || !data) {
-        console.error('Error fetching checkin record:', error?.message);
-        return null;
-      }
+      if (error || !data) return null;
       return data as unknown as AttendeeRecord;
     }
 
-    // Initial full fetch
     async function loadCheckins() {
       const { data, error } = await supabase
         .from('checkins')
@@ -166,16 +387,13 @@ export default function Organiser() {
         .eq('session_id', currentSession!.id)
         .order('scanned_at', { ascending: false });
 
-      if (error) {
-        console.error('Error fetching checkins:', error.message);
-      } else if (data && isMounted) {
+      if (!error && data && isMounted) {
         setAttendees(data as unknown as AttendeeRecord[]);
       }
     }
 
     loadCheckins();
 
-    // Listen for both INSERT and UPDATE on checkins table
     const channel = supabase
       .channel(`realtime:checkins:${currentSession.id}`)
       .on(
@@ -223,7 +441,7 @@ export default function Organiser() {
     };
   }, [currentSession?.id]);
 
-  // 3. QR Token Rotation Engine (15s Interval)
+  // 4. QR Token Rotation Engine
   useEffect(() => {
     if (!currentSession || !currentSession.active) {
       if (rotationTimerRef.current) clearInterval(rotationTimerRef.current);
@@ -240,8 +458,6 @@ export default function Organiser() {
 
         if (!error) {
           setCurrentSession((prev) => (prev ? { ...prev, current_qr_token: newToken } : null));
-        } else {
-          console.error('Failed to rotate QR token:', error.message);
         }
       }, QR_ROTATION_INTERVAL_MS);
     } else {
@@ -253,22 +469,25 @@ export default function Organiser() {
     };
   }, [currentSession?.id, currentSession?.active, sessionStage]);
 
-  // 4. Start Session
+  // 5. Start Session Handler
   async function handleStartSession(e: React.FormEvent) {
     e.preventDefault();
-    if (!moduleName.trim() || !lecturerName.trim()) return;
+    if (!selectedModule || !authenticatedTeacher) return;
 
     setLoading(true);
     setErrorMessage('');
 
     const initialToken = generateToken();
+    const fullLecturerName = `${authenticatedTeacher.first_name} ${authenticatedTeacher.last_name}`;
 
     try {
       const { data, error } = await supabase
         .from('sessions')
         .insert({
-          session_name: moduleName.trim(),
-          organiser_name: lecturerName.trim(),
+          session_name: selectedModule,
+          organiser_name: fullLecturerName,
+          teacher_id: authenticatedTeacher.teacher_id,
+          module_code: selectedModule,
           active: true,
           current_qr_token: initialToken,
         })
@@ -276,21 +495,25 @@ export default function Organiser() {
         .single();
 
       if (error) {
-        console.error('Session creation failed:', error);
         setErrorMessage(`Database error: ${error.message}`);
       } else if (data) {
         setCurrentSession(data);
         setSessionStage('checkin');
+        
+        setTotalLecturerSessions((prev) => prev + 1);
+        setModuleSessionCounts((prev) => ({
+          ...prev,
+          [selectedModule]: (prev[selectedModule] || 0) + 1,
+        }));
       }
     } catch (err) {
-      console.error('Unexpected error:', err);
       setErrorMessage('Failed to start session. Check network connection.');
     } finally {
       setLoading(false);
     }
   }
 
-  // 5. Change Stage Manual Trigger
+  // 6. Stage Switcher
   async function handleUpdateStage(newStage: SessionStage) {
     if (!currentSession || !currentSession.active) return;
 
@@ -312,23 +535,17 @@ export default function Organiser() {
         setSessionStage(newStage);
       }
     } catch (err) {
-      console.error('Stage transition error:', err);
       setErrorMessage('Failed to transition stage.');
     } finally {
       setLoading(false);
     }
   }
 
-  // 6. End Session
-  async function handleEndSession() {
+  // 7. Confirmed End Session Trigger
+  async function confirmEndSession() {
     if (!currentSession) return;
 
-    const confirmEnd = window.confirm(
-      'Are you sure you want to end this session? All QR scans will be permanently closed, but you can still view the live attendance list and generate reports.'
-    );
-
-    if (!confirmEnd) return;
-
+    setShowEndConfirmModal(false);
     setLoading(true);
 
     try {
@@ -344,26 +561,23 @@ export default function Organiser() {
         setSessionStage('ended');
       }
     } catch (err) {
-      console.error('Error ending session:', err);
       setErrorMessage('Could not complete end of session request.');
     } finally {
       setLoading(false);
     }
   }
 
-  // 7. Reset Organiser to Home/Login
   function handleGoHome() {
     if (rotationTimerRef.current) clearInterval(rotationTimerRef.current);
     setCurrentSession(null);
     setSessionStage('paused');
     setAttendees([]);
-    setModuleName('');
-    setLecturerName('');
-    setIsAuthenticated(false);
-    setPasscode('');
+    setAuthenticatedTeacher(null);
+    if (loginPasswordRef.current) loginPasswordRef.current.value = '';
+    setAuthError('');
+    setPortalMode('choose');
   }
 
-  // Dynamic Counter Metrics
   const checkedInCount = attendees.filter((a) => a.status === 'checked_in').length;
   const fullyPresentCount = attendees.filter((a) => a.status === 'present').length;
 
@@ -375,67 +589,273 @@ export default function Organiser() {
     : '';
 
   // --------------------------------------------------------------------
-  // SCREEN A: LECTURER LOGIN
+  // SCREEN A: CHOOSE MODE / REGISTER / AUTHENTICATE
   // --------------------------------------------------------------------
-  if (!isAuthenticated) {
+  if (portalMode !== 'active') {
     return (
-      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center px-4 py-12">
+      <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center px-4 py-12 relative overflow-hidden">
+        {/* IN-APP TOAST NOTIFICATION BANNER */}
+        {toast && (
+          <div className="fixed top-5 right-5 left-5 sm:left-auto sm:w-96 z-50 animate-in fade-in slide-in-from-top-4 duration-300">
+            <div
+              className={`p-4 rounded-xl border shadow-2xl flex items-start gap-3 ${
+                toast.type === 'success'
+                  ? 'bg-emerald-950/95 border-emerald-700 text-emerald-100'
+                  : 'bg-slate-900/95 border-slate-700 text-slate-100'
+              }`}
+            >
+              {toast.type === 'success' ? (
+                <CheckCircle className="w-5 h-5 text-emerald-400 shrink-0 mt-0.5" />
+              ) : (
+                <AlertCircle className="w-5 h-5 text-navy-400 shrink-0 mt-0.5" />
+              )}
+              <div className="flex-1">
+                <h4 className="text-xs font-bold uppercase tracking-wider">{toast.title}</h4>
+                <p className="text-xs mt-1 text-slate-300 leading-relaxed">{toast.message}</p>
+              </div>
+              <button
+                onClick={() => setToast(null)}
+                className="text-slate-400 hover:text-white p-1 rounded-lg transition"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="w-full max-w-md">
+          {/* Header */}
           <div className="flex flex-col items-center mb-8 text-center">
             <div className="w-16 h-16 rounded-2xl bg-navy-600 flex items-center justify-center shadow-lg shadow-navy-600/30 mb-4 border border-navy-500/30">
               <GraduationCap className="w-8 h-8 text-white" strokeWidth={2} />
             </div>
             <h1 className="text-2xl font-bold text-white tracking-tight">Liz AI</h1>
-            <p className="text-sm text-slate-400 mt-1">Lecturer Portal Authentication</p>
+            <p className="text-sm text-slate-400 mt-1">Lecturer Command Portal</p>
           </div>
 
           <div className="bg-slate-900 rounded-2xl shadow-2xl border border-slate-800 p-8">
-            <div className="flex items-center gap-3 mb-6">
-              <div className="w-10 h-10 rounded-xl bg-slate-800 flex items-center justify-center text-navy-400 border border-slate-700">
-                <ShieldCheck className="w-5 h-5" />
-              </div>
-              <div>
-                <h2 className="text-base font-bold text-white">Security Passcode Required</h2>
-                <p className="text-xs text-slate-400">Enter organiser passcode to access control suite.</p>
-              </div>
-            </div>
+            {portalMode === 'choose' && (
+              <div className="space-y-6">
+                <div className="text-center mb-6">
+                  <h2 className="text-lg font-bold text-white">Select Action</h2>
+                  <p className="text-xs text-slate-400 mt-1">First time lecturers must register once off.</p>
+                </div>
 
-            <form onSubmit={handlePasscodeSubmit} className="space-y-5">
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
-                  Organiser Passcode
-                </label>
-                <div className="relative">
-                  <KeyRound className="absolute left-3.5 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-500" />
-                  <input
-                    type="password"
-                    value={passcode}
-                    onChange={(e) => {
-                      setPasscode(e.target.value);
-                      if (passcodeError) setPasscodeError('');
+                <div className="grid grid-cols-1 gap-4">
+                  <button
+                    onClick={() => {
+                      setAuthError('');
+                      setPortalMode('login');
                     }}
-                    placeholder="Enter passcode"
-                    autoFocus
-                    required
-                    className="w-full pl-11 pr-4 py-3 rounded-xl border border-slate-700 bg-slate-800 text-white text-sm placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-navy-500 focus:border-navy-500 transition"
-                  />
+                    className="flex items-center gap-4 p-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-left transition group"
+                  >
+                    <div className="w-12 h-12 rounded-lg bg-navy-600/20 text-navy-400 border border-navy-500/30 flex items-center justify-center group-hover:scale-105 transition">
+                      <Play className="w-6 h-6 ml-0.5" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-white">Start a Session</h3>
+                      <p className="text-xs text-slate-400">Enter Teacher ID to launch dynamic QR codes.</p>
+                    </div>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      setAuthError('');
+                      setPortalMode('register');
+                    }}
+                    className="flex items-center gap-4 p-4 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-left transition group"
+                  >
+                    <div className="w-12 h-12 rounded-lg bg-emerald-600/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center group-hover:scale-105 transition">
+                      <UserPlus className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-white">Register First Time</h3>
+                      <p className="text-xs text-slate-400">One-time registration for new lecturers.</p>
+                    </div>
+                  </button>
                 </div>
               </div>
+            )}
 
-              {passcodeError && (
-                <div className="flex items-center gap-2 p-3 rounded-lg bg-red-950/80 border border-red-900 text-red-300 text-xs">
-                  <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
-                  <span>{passcodeError}</span>
+            {/* ONE-TIME REGISTRATION FORM */}
+            {portalMode === 'register' && (
+              <div>
+                <div className="flex items-center gap-3 mb-6">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-950 text-emerald-400 flex items-center justify-center border border-emerald-800">
+                    <UserPlus className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-white">Lecturer Registration</h2>
+                    <p className="text-xs text-slate-400">One-off setup for teaching modules.</p>
+                  </div>
                 </div>
-              )}
 
-              <button
-                type="submit"
-                className="w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-navy-600 text-white text-sm font-semibold hover:bg-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-500 focus:ring-offset-2 focus:ring-offset-slate-900 transition active:scale-[0.99]"
-              >
-                <Lock className="w-4 h-4" /> Unlock Dashboard
-              </button>
-            </form>
+                <form onSubmit={handleRegisterSubmit} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                      First Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={regFirstName}
+                      onChange={(e) => setRegFirstName(e.target.value)}
+                      placeholder="e.g. John"
+                      className="w-full px-4 py-2.5 rounded-xl border border-slate-700 bg-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-navy-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                      Last Name / Surname
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={regLastName}
+                      onChange={(e) => setRegLastName(e.target.value)}
+                      placeholder="e.g. Smith"
+                      className="w-full px-4 py-2.5 rounded-xl border border-slate-700 bg-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-navy-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                      Teacher ID / Passcode (Max 8 Chars)
+                    </label>
+                    <div className="relative">
+                      <input
+                        ref={regPasswordRef}
+                        type={showRegPassword ? 'text' : 'password'}
+                        required
+                        maxLength={8}
+                        placeholder="••••••••"
+                        className="w-full pl-4 pr-11 py-2.5 rounded-xl border border-slate-700 bg-slate-800 text-white text-sm font-mono tracking-wider focus:outline-none focus:ring-2 focus:ring-navy-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowRegPassword(!showRegPassword)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1"
+                        tabIndex={-1}
+                      >
+                        {showRegPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                      Modules Taught (Comma Separated)
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={regModulesStr}
+                      onChange={(e) => setRegModulesStr(e.target.value)}
+                      placeholder="e.g. COS101, WTW114"
+                      className="w-full px-4 py-2.5 rounded-xl border border-slate-700 bg-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-navy-500"
+                    />
+                  </div>
+
+                  {authError && (
+                    <div className="flex items-center gap-2 p-3 rounded-lg bg-red-950/80 border border-red-900 text-red-300 text-xs">
+                      <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                      <span>{authError}</span>
+                    </div>
+                  )}
+
+                  <div className="pt-2 flex gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthError('');
+                        setPortalMode('choose');
+                      }}
+                      className="w-1/3 py-2.5 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold hover:bg-slate-700 transition"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="w-2/3 flex items-center justify-center gap-2 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-500 transition disabled:opacity-50"
+                    >
+                      {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : 'Complete Setup'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+
+            {/* DAILY START SESSION / AUTHENTICATE FORM */}
+            {portalMode === 'login' && (
+              <div>
+                <div className="flex items-center gap-3 mb-6">
+                  <div className="w-10 h-10 rounded-xl bg-slate-800 flex items-center justify-center text-navy-400 border border-slate-700">
+                    <ShieldCheck className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-white">Enter Teacher ID</h2>
+                    <p className="text-xs text-slate-400">Authenticates assigned modules and session counts.</p>
+                  </div>
+                </div>
+
+                <form onSubmit={handleTeacherLookup} className="space-y-5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
+                      Teacher ID / Passcode (Max 8 Characters)
+                    </label>
+                    <div className="relative">
+                      <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-5 h-5 text-slate-500" />
+                      <input
+                        ref={loginPasswordRef}
+                        type={showLoginPassword ? 'text' : 'password'}
+                        maxLength={8}
+                        placeholder="••••••••"
+                        autoFocus
+                        required
+                        className="w-full pl-11 pr-11 py-3 rounded-xl border border-slate-700 bg-slate-800 text-white text-sm font-mono tracking-wider placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-navy-500 focus:border-navy-500 transition"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowLoginPassword(!showLoginPassword)}
+                        className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white p-1"
+                        tabIndex={-1}
+                      >
+                        {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  {authError && (
+                    <div className="flex items-center gap-2 p-3 rounded-lg bg-red-950/80 border border-red-900 text-red-300 text-xs">
+                      <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                      <span>{authError}</span>
+                    </div>
+                  )}
+
+                  <div className="flex gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthError('');
+                        setPortalMode('choose');
+                      }}
+                      className="w-1/3 py-3 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold hover:bg-slate-700 transition"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="w-2/3 flex items-center justify-center gap-2 py-3 rounded-xl bg-navy-600 text-white text-xs font-semibold hover:bg-navy-500 transition disabled:opacity-50"
+                    >
+                      {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : 'Authenticate ID'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
 
             <div className="mt-6 pt-6 border-t border-slate-800/80 text-center">
               <Link to="/" className="text-xs text-slate-400 hover:text-white transition">
@@ -449,12 +869,45 @@ export default function Organiser() {
   }
 
   // --------------------------------------------------------------------
-  // SCREEN B: DASHBOARD
+  // SCREEN B: AUTHENTICATED DASHBOARD & LIVE QR SESSION CONTROL
   // --------------------------------------------------------------------
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col relative">
+      {/* IN-APP END SESSION CONFIRMATION MODAL */}
+      {showEndConfirmModal && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-slate-900 border border-slate-800 rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-5">
+            <div className="flex items-center gap-3 text-red-400">
+              <div className="w-10 h-10 rounded-xl bg-red-950 border border-red-800 flex items-center justify-center shrink-0">
+                <HelpCircle className="w-6 h-6" />
+              </div>
+              <h3 className="text-lg font-bold text-white">End Attendance Session?</h3>
+            </div>
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Are you sure you want to end this session for <strong>{currentSession?.session_name}</strong>? All QR code scans will be permanently closed, but you will still be able to review attendance metrics and export reports.
+            </p>
+
+            <div className="flex items-center gap-3 pt-2">
+              <button
+                onClick={() => setShowEndConfirmModal(false)}
+                className="w-1/2 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold border border-slate-700 transition"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={confirmEndSession}
+                className="w-1/2 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-bold transition shadow-lg shadow-red-600/30"
+              >
+                Yes, End Session
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Top Bar */}
-      <header className="border-b border-slate-800 bg-slate-900/80 backdrop-blur-md sticky top-0 z-50">
+      <header className="border-b border-slate-800 bg-slate-900/80 backdrop-blur-md sticky top-0 z-40">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-navy-600 flex items-center justify-center text-white shadow-md shadow-navy-600/30">
@@ -462,7 +915,9 @@ export default function Organiser() {
             </div>
             <div>
               <h1 className="text-base font-bold text-white leading-tight">Liz AI</h1>
-              <p className="text-[11px] text-slate-400">Lecturer Command Suite</p>
+              <p className="text-[11px] text-slate-400">
+                Lecturer: {authenticatedTeacher?.first_name} {authenticatedTeacher?.last_name} ({maskId(authenticatedTeacher?.teacher_id || '')})
+              </p>
             </div>
           </div>
 
@@ -481,7 +936,7 @@ export default function Organiser() {
               title="Return Home / Lock Portal"
             >
               <Home className="w-4 h-4" />
-              <span className="hidden sm:inline">Home</span>
+              <span className="hidden sm:inline">Logout</span>
             </button>
           </div>
         </div>
@@ -503,58 +958,72 @@ export default function Organiser() {
         )}
 
         {!currentSession ? (
-          /* CREATE SESSION FORM */
-          <div className="max-w-xl mx-auto">
+          <div className="max-w-xl mx-auto space-y-6">
+            <div className="bg-slate-900 rounded-2xl p-6 border border-slate-800 shadow-xl flex items-center justify-between">
+              <div>
+                <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Overall Teaching History</p>
+                <h3 className="text-2xl font-black text-white mt-0.5">
+                  {totalLecturerSessions} {totalLecturerSessions === 1 ? 'Session Logged' : 'Sessions Logged'}
+                </h3>
+              </div>
+              <div className="w-12 h-12 rounded-xl bg-navy-600/20 text-navy-400 border border-navy-500/30 flex items-center justify-center">
+                <BookOpen className="w-6 h-6" />
+              </div>
+            </div>
+
             <div className="bg-slate-900 rounded-2xl p-8 shadow-2xl border border-slate-800">
               <div className="flex items-center gap-3 mb-6">
-                <div className="w-12 h-12 rounded-xl bg-navy-600/20 text-navy-400 border border-navy-500/30 flex items-center justify-center">
+                <div className="w-12 h-12 rounded-xl bg-emerald-600/20 text-emerald-400 border border-emerald-500/30 flex items-center justify-center">
                   <Play className="w-6 h-6 ml-0.5" />
                 </div>
                 <div>
                   <h2 className="text-lg font-bold text-white">Initialize Lecture Session</h2>
-                  <p className="text-xs text-slate-400">Configure session details to project dynamic QR codes.</p>
+                  <p className="text-xs text-slate-400">Select an assigned module to project dynamic QR codes.</p>
                 </div>
               </div>
 
               <form onSubmit={handleStartSession} className="space-y-5">
                 <div>
                   <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
-                    Module / Session Name
+                    Select Module / Course
                   </label>
-                  <input
-                    type="text"
-                    required
-                    value={moduleName}
-                    onChange={(e) => setModuleName(e.target.value)}
-                    placeholder="e.g. Computer Science 101"
-                    className="w-full px-4 py-3 rounded-xl border border-slate-700 bg-slate-800 text-white text-sm placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-navy-500 focus:border-navy-500 transition"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-2">
-                    Lecturer Name
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={lecturerName}
-                    onChange={(e) => setLecturerName(e.target.value)}
-                    placeholder="e.g. Dr. A. Smith"
-                    className="w-full px-4 py-3 rounded-xl border border-slate-700 bg-slate-800 text-white text-sm placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-navy-500 focus:border-navy-500 transition"
-                  />
+                  {assignedModules.length > 0 ? (
+                    <select
+                      value={selectedModule}
+                      onChange={(e) => setSelectedModule(e.target.value)}
+                      className="w-full px-4 py-3 rounded-xl border border-slate-700 bg-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-navy-500 focus:border-navy-500 transition"
+                    >
+                      {assignedModules.map((modCode) => {
+                        const count = moduleSessionCounts[modCode] || 0;
+                        return (
+                          <option key={modCode} value={modCode}>
+                            {modCode} ({count} {count === 1 ? 'session logged' : 'sessions logged'})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      required
+                      value={selectedModule}
+                      onChange={(e) => setSelectedModule(e.target.value)}
+                      placeholder="Enter Module Code (e.g. COS101)"
+                      className="w-full px-4 py-3 rounded-xl border border-slate-700 bg-slate-800 text-white text-sm focus:outline-none focus:ring-2 focus:ring-navy-500"
+                    />
+                  )}
                 </div>
 
                 <button
                   type="submit"
-                  disabled={loading}
+                  disabled={loading || !selectedModule}
                   className="w-full flex items-center justify-center gap-2 py-3.5 rounded-xl bg-navy-600 text-white text-sm font-bold hover:bg-navy-500 focus:outline-none focus:ring-2 focus:ring-navy-500 focus:ring-offset-2 focus:ring-offset-slate-900 disabled:opacity-50 transition active:scale-[0.99]"
                 >
                   {loading ? (
                     <RefreshCw className="w-5 h-5 animate-spin" />
                   ) : (
                     <>
-                      <Play className="w-4 h-4 fill-white" /> Start Live Session
+                      <Play className="w-4 h-4 fill-white" /> Start Live QR Session
                     </>
                   )}
                 </button>
@@ -562,11 +1031,8 @@ export default function Organiser() {
             </div>
           </div>
         ) : (
-          /* ACTIVE / ENDED DASHBOARD VIEW */
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-            {/* Left Column: Stage Actions & Display */}
             <div className="lg:col-span-7 space-y-6">
-              {/* Session Overview Header */}
               <div className="bg-slate-900 rounded-2xl p-6 border border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-xl">
                 <div>
                   {currentSession.active ? (
@@ -586,7 +1052,7 @@ export default function Organiser() {
 
                 {currentSession.active && (
                   <button
-                    onClick={handleEndSession}
+                    onClick={() => setShowEndConfirmModal(true)}
                     disabled={loading}
                     className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-red-950/80 hover:bg-red-900 border border-red-800/80 text-red-300 text-xs font-semibold transition shrink-0"
                   >
@@ -595,7 +1061,6 @@ export default function Organiser() {
                 )}
               </div>
 
-              {/* 4-Stage Control Panel */}
               <div className="bg-slate-900 rounded-2xl p-6 border border-slate-800 shadow-xl">
                 <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-4">
                   Session Controls
@@ -642,7 +1107,7 @@ export default function Organiser() {
                   </button>
 
                   <button
-                    onClick={handleEndSession}
+                    onClick={() => setShowEndConfirmModal(true)}
                     disabled={!currentSession.active || loading}
                     className={`flex flex-col items-center justify-center p-3.5 rounded-xl border-2 transition text-center disabled:opacity-30 disabled:cursor-not-allowed ${
                       sessionStage === 'ended'
@@ -656,7 +1121,6 @@ export default function Organiser() {
                 </div>
               </div>
 
-              {/* Main Display Box */}
               <div className="bg-slate-900 rounded-2xl p-8 border border-slate-800 shadow-2xl flex flex-col items-center justify-center text-center">
                 {sessionStage === 'checkin' && currentSession.active && (
                   <>
@@ -700,7 +1164,6 @@ export default function Organiser() {
                   </>
                 )}
 
-                {/* ENDED COMPLETION SCREEN */}
                 {sessionStage === 'ended' && (
                   <div className="py-8 flex flex-col items-center max-w-md">
                     <div className="w-16 h-16 rounded-2xl bg-slate-800 border border-slate-700 flex items-center justify-center text-emerald-400 mb-4 shadow-xl">
@@ -731,9 +1194,7 @@ export default function Organiser() {
               </div>
             </div>
 
-            {/* Right Column: Metrics & Live Attendee Stream */}
             <div className="lg:col-span-5 space-y-6">
-              {/* Metric Cards */}
               <div className="grid grid-cols-2 gap-4">
                 <div className="bg-slate-900 rounded-2xl p-5 border border-slate-800 shadow-xl">
                   <div className="flex items-center gap-2 text-amber-400 text-xs font-bold uppercase tracking-wider mb-2">
@@ -752,7 +1213,6 @@ export default function Organiser() {
                 </div>
               </div>
 
-              {/* Roster Feed */}
               <div className="bg-slate-900 rounded-2xl border border-slate-800 shadow-xl flex flex-col h-[520px]">
                 <div className="p-5 border-b border-slate-800 flex items-center justify-between">
                   <div className="flex items-center gap-2">
