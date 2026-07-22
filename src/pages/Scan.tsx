@@ -145,11 +145,10 @@ export default function Scan() {
 
     setLookupError('');
 
-    const { data: person } = await supabase
-      .from('people')
-      .select('id, full_name, student_number, role')
-      .eq('student_number', idNumber.trim())
-      .single();
+    const { data: peopleData } = await supabase
+    .rpc('verify_person', { p_student_number: idNumber.trim() });
+
+    const person = peopleData && peopleData.length > 0 ? peopleData[0] : null;
 
     if (!person) {
       setLookupError('No registered student found with that ID. Please register first.');
