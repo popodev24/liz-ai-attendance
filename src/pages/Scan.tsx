@@ -9,8 +9,6 @@ import {
   UserCheck,
   Clock,
   XCircle,
-  QrCode,
-  Search,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 
@@ -26,9 +24,7 @@ type ScanType = 'checkin' | 'checkout';
 type Phase =
   | { kind: 'loading' }
   | { kind: 'inactive' }
-  | { kind: 'enter_student'; scanType: ScanType }
-  | { kind: 'ready_checkin'; person: Person; sessionName: string }
-  | { kind: 'ready_checkout'; person: Person; sessionName: string }
+  | { kind: 'no_student_profile' }
   | { kind: 'submitting' }
   | { kind: 'checkin_success'; person: Person; time: string; sessionName: string }
   | { kind: 'already_scanned'; person: Person; sessionName: string }
@@ -53,26 +49,27 @@ export default function Scan() {
   const typeParam = params.get('type');
   const scanType: ScanType = typeParam === 'checkout' ? 'checkout' : 'checkin';
 
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(rawSessionId);
-  const [sessionName, setSessionName] = useState<string>('this session');
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
 
-  const loggedInStudentStr = localStorage.getItem('liz_student');
-  const initialStudent: Person | null = loggedInStudentStr ? JSON.parse(loggedInStudentStr) : null;
-  const [studentInput, setStudentInput] = useState<string>(initialStudent?.student_number ?? '');
-
-  // Step 1: Validate session and check if student is already remembered
   useEffect(() => {
     let cancelled = false;
 
-    async function initializeScan() {
+    async function processQrScan() {
       try {
         if (!rawSessionId) {
           setPhase({ kind: 'inactive' });
           return;
         }
 
-        const { data: session } = await supabase
+        const loggedInStudentStr = localStorage.getItem('liz_student');
+        if (!loggedInStudentStr) {
+          setPhase({ kind: 'no_student_profile' });
+          return;
+        }
+
+        const person: Person = JSON.parse(loggedInStudentStr);
+
+        const { data: session, error: sessionError } = await supabase
           .from('sessions')
           .select('session_name, active')
           .eq('id', rawSessionId)
@@ -80,158 +77,72 @@ export default function Scan() {
 
         if (cancelled) return;
 
-        if (!session) {
+        if (sessionError || !session) {
           setPhase({ kind: 'inactive' });
           return;
         }
 
-        const sName = session.session_name ?? 'this session';
-        setSessionName(sName);
-        setActiveSessionId(rawSessionId);
+        const sessionName = session.session_name ?? 'this session';
+        const nowIso = new Date().toISOString();
 
-        // If student is already saved in localStorage, skip input form and check in/out immediately
-        if (initialStudent) {
-          await evaluateSessionAndStatus(initialStudent, rawSessionId, sName);
+        const { data: existingCheckin } = await supabase
+          .from('checkins')
+          .select('*')
+          .eq('session_id', rawSessionId)
+          .eq('person_id', person.id)
+          .maybeSingle();
+
+        if (scanType === 'checkin') {
+          if (!existingCheckin) {
+            const { error: insertError } = await supabase.from('checkins').insert({
+              session_id: rawSessionId,
+              person_id: person.id,
+              scanned_at: nowIso,
+              status: 'checked_in',
+              checkin_method: 'qr',
+            });
+            if (insertError) throw insertError;
+            if (!cancelled) setPhase({ kind: 'checkin_success', person, time: nowIso, sessionName });
+          } else if (existingCheckin.status === 'checked_in') {
+            if (!cancelled) setPhase({ kind: 'already_scanned', person, sessionName });
+          } else {
+            if (!cancelled) setPhase({ kind: 'already_present', person, sessionName });
+          }
         } else {
-          setPhase({ kind: 'enter_student', scanType });
+          if (!existingCheckin || existingCheckin.status !== 'checked_in') {
+            if (existingCheckin && existingCheckin.status === 'present') {
+              if (!cancelled) setPhase({ kind: 'already_present', person, sessionName });
+            } else {
+              if (!cancelled) setPhase({ kind: 'did_not_check_in', person, sessionName });
+            }
+            return;
+          }
+
+          const { error: updateError } = await supabase
+            .from('checkins')
+            .update({
+              checked_out_at: nowIso,
+              status: 'present',
+              checkin_method: 'qr',
+            })
+            .eq('id', existingCheckin.id);
+          if (updateError) throw updateError;
+
+          if (!cancelled) setPhase({ kind: 'checkout_success', person, time: nowIso, sessionName });
         }
-      } catch (err) {
-        console.error('Initialization error:', err);
+      } catch (err: any) {
+        console.error('QR Scan processing error:', err);
         if (!cancelled) {
-          setPhase({ kind: 'error', message: 'An error occurred initializing the attendance session.' });
+          setPhase({ kind: 'error', message: err.message || 'Failed to process attendance scan.' });
         }
       }
     }
 
-    initializeScan();
+    processQrScan();
     return () => {
       cancelled = true;
     };
   }, [rawSessionId, scanType]);
-
-  // Step 2: Handle Student Number entry & lookup (only required on first use)
-  const handleLookupStudent = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!studentInput.trim() || !activeSessionId) return;
-
-    setPhase({ kind: 'loading' });
-
-    try {
-      const { data: person, error: personError } = await supabase
-        .from('people')
-        .select('*')
-        .eq('student_number', studentInput.trim())
-        .maybeSingle();
-
-      if (personError) throw personError;
-
-      if (!person) {
-        setPhase({ kind: 'error', message: 'Student number not found. Please check your student or ID number and try again.' });
-        return;
-      }
-
-      // Save student to local storage so they never have to type it again
-      localStorage.setItem('liz_student', JSON.stringify(person));
-
-      await evaluateSessionAndStatus(person, activeSessionId, sessionName);
-    } catch (err: any) {
-      console.error('Student lookup error:', err);
-      setPhase({ kind: 'error', message: err.message || 'Failed to lookup student.' });
-    }
-  };
-
-  // Helper to evaluate existing check-in status and set ready state
-  const evaluateSessionAndStatus = async (person: Person, sessionId: string, sName: string) => {
-    const { data: existingCheckin } = await supabase
-      .from('checkins')
-      .select('*')
-      .eq('session_id', sessionId)
-      .eq('person_id', person.id)
-      .maybeSingle();
-
-    if (scanType === 'checkin') {
-      if (existingCheckin && existingCheckin.status === 'checked_in') {
-        setPhase({ kind: 'already_scanned', person, sessionName: sName });
-      } else if (existingCheckin && existingCheckin.status === 'present') {
-        setPhase({ kind: 'already_present', person, sessionName: sName });
-      } else {
-        setPhase({ kind: 'ready_checkin', person, sessionName: sName });
-      }
-    } else {
-      // Checkout scan
-      if (!existingCheckin || existingCheckin.status !== 'checked_in') {
-        if (existingCheckin && existingCheckin.status === 'present') {
-          setPhase({ kind: 'already_present', person, sessionName: sName });
-        } else {
-          setPhase({ kind: 'did_not_check_in', person, sessionName: sName });
-        }
-      } else {
-        setPhase({ kind: 'ready_checkout', person, sessionName: sName });
-      }
-    }
-  };
-
-  // Step 3: Confirm Check-In or Check-Out
-  const handleConfirmAction = async (person: Person, actionType: ScanType) => {
-    if (!activeSessionId) return;
-
-    setPhase({ kind: 'submitting' });
-    const nowIso = new Date().toISOString();
-
-    try {
-      const { data: existingCheckin } = await supabase
-        .from('checkins')
-        .select('*')
-        .eq('session_id', activeSessionId)
-        .eq('person_id', person.id)
-        .maybeSingle();
-
-      if (actionType === 'checkin') {
-        if (!existingCheckin) {
-          const { error: insertError } = await supabase.from('checkins').insert({
-            session_id: activeSessionId,
-            person_id: person.id,
-            scanned_at: nowIso,
-            status: 'checked_in',
-            checkin_method: 'qr',
-          });
-          if (insertError) throw insertError;
-        } else if (existingCheckin.status === 'checked_in') {
-          setPhase({ kind: 'already_scanned', person, sessionName });
-          return;
-        } else {
-          setPhase({ kind: 'already_present', person, sessionName });
-          return;
-        }
-        setPhase({ kind: 'checkin_success', person, time: nowIso, sessionName });
-      } else {
-        // Checkout action
-        if (!existingCheckin || existingCheckin.status !== 'checked_in') {
-          if (existingCheckin && existingCheckin.status === 'present') {
-            setPhase({ kind: 'already_present', person, sessionName });
-          } else {
-            setPhase({ kind: 'did_not_check_in', person, sessionName });
-          }
-          return;
-        }
-
-        const { error: updateError } = await supabase
-          .from('checkins')
-          .update({
-            checked_out_at: nowIso,
-            status: 'present',
-            checkin_method: 'qr',
-          })
-          .eq('id', existingCheckin.id);
-        if (updateError) throw updateError;
-
-        setPhase({ kind: 'checkout_success', person, time: nowIso, sessionName });
-      }
-    } catch (err: any) {
-      console.error('Confirmation error:', err);
-      setPhase({ kind: 'error', message: err.message || 'Failed to record attendance.' });
-    }
-  };
 
   return (
     <div className="min-h-screen bg-zinc-950 flex flex-col items-center justify-center px-4 py-10">
@@ -245,9 +156,9 @@ export default function Scan() {
         </div>
 
         {phase.kind === 'loading' && (
-          <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-8 flex flex-col items-center">
+          <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-8 flex flex-col items-center max-w-md mx-auto text-center">
             <Loader2 className="w-8 h-8 animate-spin text-navy-400 mb-3" />
-            <p className="text-sm text-zinc-400">Loading attendance session...</p>
+            <p className="text-sm text-zinc-400">Processing QR Code scan...</p>
           </div>
         )}
 
@@ -256,9 +167,9 @@ export default function Scan() {
             <div className="w-14 h-14 rounded-full bg-red-950 flex items-center justify-center mx-auto mb-4">
               <XCircle className="w-8 h-8 text-red-400" />
             </div>
-            <h2 className="text-lg font-semibold text-white mb-2">No Active Session Found</h2>
+            <h2 className="text-lg font-semibold text-white mb-2">Invalid or Inactive Session</h2>
             <p className="text-sm text-zinc-400 mb-6">
-              There is no active class session available at this time.
+              The QR code scanned is either invalid or the class session has ended.
             </p>
             <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-zinc-400 hover:text-navy-400 transition">
               <ArrowLeft className="w-4 h-4" /> Back to Home
@@ -266,118 +177,23 @@ export default function Scan() {
           </div>
         )}
 
-        {phase.kind === 'enter_student' && (
-          <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-6 sm:p-8 max-w-md mx-auto">
-            <div className="w-12 h-12 rounded-xl bg-green-500/10 text-green-400 flex items-center justify-center mx-auto mb-3">
-              <QrCode className="w-6 h-6" />
+        {phase.kind === 'no_student_profile' && (
+          <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-8 text-center max-w-md mx-auto">
+            <div className="w-14 h-14 rounded-full bg-amber-950 flex items-center justify-center mx-auto mb-4">
+              <AlertCircle className="w-8 h-8 text-amber-400" />
             </div>
-            <h2 className="text-xl font-bold text-white text-center mb-1">
-              {phase.scanType === 'checkin' ? 'Check-In' : 'Check-Out'}
-            </h2>
-            <p className="text-sm text-zinc-400 text-center mb-6">
-              Session: <strong className="text-zinc-200">{sessionName}</strong>
-            </p>
-
-            <form onSubmit={handleLookupStudent} className="space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-zinc-300 mb-1.5">
-                  Enter your Student or ID Number (Required once)
-                </label>
-                <div className="relative">
-                  <span className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-zinc-500">
-                    <Search className="w-4 h-4" />
-                  </span>
-                  <input
-                    type="text"
-                    required
-                    value={studentInput}
-                    onChange={(e) => setStudentInput(e.target.value)}
-                    placeholder="e.g. STU12345"
-                    className="w-full pl-10 pr-4 py-3 bg-zinc-800/80 border border-zinc-700 rounded-xl text-white placeholder-zinc-500 focus:outline-none focus:border-navy-500 text-sm"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                className="w-full py-3.5 px-6 rounded-xl bg-green-600 hover:bg-green-500 text-white font-semibold flex items-center justify-center gap-2 shadow-lg shadow-green-600/30 transition text-sm"
-              >
-                <span>Continue</span>
-              </button>
-            </form>
-
-            <div className="mt-6 text-center">
-              <Link to="/" className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-navy-400 transition">
-                <ArrowLeft className="w-3.5 h-3.5" /> Back to Dashboard
-              </Link>
-            </div>
-          </div>
-        )}
-
-        {phase.kind === 'ready_checkin' && (
-          <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-6 sm:p-8 max-w-lg mx-auto text-center">
-            <div className="w-12 h-12 rounded-xl bg-green-500/10 text-green-400 flex items-center justify-center mx-auto mb-3">
-              <CheckCircle2 className="w-6 h-6" />
-            </div>
-            <h2 className="text-xl font-bold text-white mb-1">Confirm Check-In</h2>
+            <h2 className="text-lg font-semibold text-white mb-2">Student Profile Not Found</h2>
             <p className="text-sm text-zinc-400 mb-6">
-              Session: <strong className="text-zinc-200">{phase.sessionName}</strong>
+              Please register or set up your student profile on the dashboard before scanning class QR codes.
             </p>
-
-            <div className="p-4 bg-zinc-800/50 rounded-xl border border-zinc-700/60 mb-6 space-y-4">
-              <div className="text-xs text-zinc-400 flex items-center justify-center gap-1.5">
-                <UserCheck className="w-4 h-4 text-navy-400" />
-                <span>Student: <strong className="text-zinc-200">{phase.person.full_name}</strong> ({phase.person.student_number})</span>
-              </div>
-
-              <button
-                onClick={() => handleConfirmAction(phase.person, 'checkin')}
-                className="w-full py-4 px-6 rounded-xl bg-green-600 hover:bg-green-500 text-white font-semibold flex items-center justify-center gap-2 shadow-lg shadow-green-600/30 transition"
-              >
-                <CheckCircle2 className="w-5 h-5" />
-                <span>Confirm Check-In</span>
-              </button>
-            </div>
-
-            <Link to="/" className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-navy-400 transition">
-              <ArrowLeft className="w-3.5 h-3.5" /> Cancel / Back to Dashboard
-            </Link>
-          </div>
-        )}
-
-        {phase.kind === 'ready_checkout' && (
-          <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-6 sm:p-8 max-w-lg mx-auto text-center">
-            <div className="w-12 h-12 rounded-xl bg-green-500/10 text-green-400 flex items-center justify-center mx-auto mb-3">
-              <CheckCircle2 className="w-6 h-6" />
-            </div>
-            <h2 className="text-xl font-bold text-white mb-1">Confirm Check-Out</h2>
-            <p className="text-sm text-zinc-400 mb-6">
-              Session: <strong className="text-zinc-200">{phase.sessionName}</strong>
-            </p>
-
-            <div className="p-4 bg-zinc-800/50 rounded-xl border border-zinc-700/60 mb-6 space-y-4">
-              <div className="text-xs text-zinc-400 flex items-center justify-center gap-1.5">
-                <UserCheck className="w-4 h-4 text-navy-400" />
-                <span>Student: <strong className="text-zinc-200">{phase.person.full_name}</strong> ({phase.person.student_number})</span>
-              </div>
-
-              <button
-                onClick={() => handleConfirmAction(phase.person, 'checkout')}
-                className="w-full py-4 px-6 rounded-xl bg-green-600 hover:bg-green-500 text-white font-semibold flex items-center justify-center gap-2 shadow-lg shadow-green-600/30 transition"
-              >
-                <CheckCircle2 className="w-5 h-5" />
-                <span>Confirm Check-Out</span>
-              </button>
-            </div>
-
-            <Link to="/" className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-navy-400 transition">
-              <ArrowLeft className="w-3.5 h-3.5" /> Cancel / Back to Dashboard
+            <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-zinc-400 hover:text-navy-400 transition">
+              <ArrowLeft className="w-4 h-4" /> Go to Dashboard
             </Link>
           </div>
         )}
 
         {phase.kind === 'submitting' && (
-          <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-8 flex flex-col items-center max-w-md mx-auto">
+          <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-8 flex flex-col items-center max-w-md mx-auto text-center">
             <Loader2 className="w-8 h-8 animate-spin text-navy-400 mb-3" />
             <p className="text-sm text-zinc-400">Recording attendance...</p>
           </div>
@@ -405,7 +221,7 @@ export default function Scan() {
             </div>
 
             <p className="text-xs text-amber-400 font-medium mb-6">
-              ⚠️ You are checked in. Do not forget to check out to be marked present.
+              ⚠️ You are checked in. Do not forget to check out when class ends to be marked present.
             </p>
 
             <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-zinc-400 hover:text-navy-400 transition">
@@ -420,7 +236,7 @@ export default function Scan() {
               <AlertCircle className="w-8 h-8 text-amber-400" />
             </div>
             <h2 className="text-lg font-semibold text-white mb-2">Already Checked In</h2>
-            <p className="text-sm text-zinc-300 mb-6">You have already scanned, you are signed in.</p>
+            <p className="text-sm text-zinc-300 mb-6">You have already scanned for this session.</p>
             <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-zinc-400 hover:text-navy-400 transition">
               <ArrowLeft className="w-4 h-4" /> Return to Dashboard
             </Link>
@@ -464,7 +280,7 @@ export default function Scan() {
               <CheckCircle2 className="w-8 h-8 text-green-400" />
             </div>
             <h2 className="text-lg font-semibold text-white mb-2">Already Marked Present</h2>
-            <p className="text-sm text-zinc-300 mb-6">You're already marked present.</p>
+            <p className="text-sm text-zinc-300 mb-6">You're already marked present for this session.</p>
             <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-zinc-400 hover:text-navy-400 transition">
               <ArrowLeft className="w-4 h-4" /> Return to Dashboard
             </Link>
@@ -477,7 +293,7 @@ export default function Scan() {
               <AlertCircle className="w-8 h-8 text-red-400" />
             </div>
             <h2 className="text-lg font-semibold text-white mb-2">Did Not Check In</h2>
-            <p className="text-sm text-zinc-300 mb-6">You did not check in. Talk to your lecturer.</p>
+            <p className="text-sm text-zinc-300 mb-6">You did not check in at the start of the session.</p>
             <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-zinc-400 hover:text-navy-400 transition">
               <ArrowLeft className="w-4 h-4" /> Return to Dashboard
             </Link>
