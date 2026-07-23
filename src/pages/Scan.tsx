@@ -10,6 +10,7 @@ import {
   Clock,
   XCircle,
   Camera,
+  Bluetooth,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import DualCheckIn from '../components/DualCheckIn';
@@ -172,26 +173,31 @@ export default function Scan() {
     };
   }, [rawSessionId, urlToken]);
 
-  // Real Camera Stream Handling
+  // Strict Rear (Outside) Camera Stream Handling
   useEffect(() => {
     let stream: MediaStream | null = null;
     let animationFrameId: number;
 
     if (phase.kind === 'camera_scanner') {
       setCameraError(null);
+      // Explicitly forcing the outside/rear camera using environment facingMode
       navigator.mediaDevices
-        ?.getUserMedia({ video: { facingMode: 'environment' } })
+        ?.getUserMedia({ video: { facingMode: { exact: 'environment' } } })
+        .catch(() => {
+          // Fallback to standard environment preference if exact match isn't available on some devices
+          return navigator.mediaDevices?.getUserMedia({ video: { facingMode: 'environment' } });
+        })
         .then((s) => {
-          stream = s;
-          if (videoRef.current) {
+          stream = s || null;
+          if (videoRef.current && stream) {
             videoRef.current.srcObject = stream;
             videoRef.current.play();
           }
           startScanningLoop();
         })
         .catch((err) => {
-          console.error('Camera access error:', err);
-          setCameraError('Unable to access camera. Please check permissions or use Bluetooth.');
+          console.error('Rear camera access error:', err);
+          setCameraError('Unable to access outside camera. Please ensure camera permissions are allowed or use Bluetooth.');
         });
     }
 
@@ -328,7 +334,7 @@ export default function Scan() {
           </div>
           <h1 className="text-2xl font-bold text-white tracking-tight">Liz AI</h1>
           <p className="text-sm text-zinc-400 mt-1">
-            {scanType === 'checkout' ? 'Check-Out Phase' : 'Check-In Phase'}
+            {scanType === 'checkout' ? 'Check-Out Phase (Bluetooth / QR)' : 'Check-In Phase (Bluetooth / QR)'}
           </p>
         </div>
 
@@ -357,9 +363,11 @@ export default function Scan() {
         {phase.kind === 'choose_method' && activeSessionId && loggedInStudent && (
           <div className="space-y-6">
             <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-6 sm:p-8 max-w-lg mx-auto text-center">
-              <h2 className="text-xl font-bold text-white mb-2">Verify Your Attendance</h2>
+              <h2 className="text-xl font-bold text-white mb-2">
+                {scanType === 'checkout' ? 'Check-Out Verification' : 'Check-In Verification'}
+              </h2>
               <p className="text-sm text-zinc-400 mb-6">
-                Scan the lecturer's QR code using your camera or pair with the classroom Bluetooth beacon.
+                Use your outside camera to scan the lecturer's QR code or pair with the Bluetooth beacon for this phase.
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
@@ -370,11 +378,15 @@ export default function Scan() {
                   <div className="w-12 h-12 rounded-xl bg-navy-500/10 text-navy-400 flex items-center justify-center mb-3 group-hover:scale-110 transition">
                     <Camera className="w-6 h-6" />
                   </div>
-                  <h3 className="text-white font-semibold mb-1">Scan QR Code</h3>
-                  <p className="text-xs text-zinc-400">Open camera to scan classroom screen.</p>
+                  <h3 className="text-white font-semibold mb-1">Outside Camera QR</h3>
+                  <p className="text-xs text-zinc-400">Scan classroom screen via rear camera.</p>
                 </button>
 
-                <div className="p-2 flex items-center justify-center">
+                <div className="p-2 flex flex-col items-center justify-center bg-zinc-800/50 rounded-xl border border-zinc-700/60">
+                  <div className="w-10 h-10 rounded-lg bg-blue-500/10 text-blue-400 flex items-center justify-center mb-2">
+                    <Bluetooth className="w-5 h-5" />
+                  </div>
+                  <h3 className="text-white text-sm font-semibold mb-1">Bluetooth Beacon</h3>
                   <DualCheckIn
                     sessionId={activeSessionId}
                     studentId={loggedInStudent.id}
@@ -385,7 +397,7 @@ export default function Scan() {
 
               <div className="text-xs text-zinc-500 flex items-center justify-center gap-1.5">
                 <UserCheck className="w-4 h-4 text-navy-400" />
-                <span>Signed in as: <strong className="text-zinc-300">{loggedInStudent.full_name}</strong></span>
+                <span>Student: <strong className="text-zinc-300">{loggedInStudent.full_name}</strong></span>
               </div>
             </div>
           </div>
@@ -395,7 +407,7 @@ export default function Scan() {
           <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-6 text-center max-w-md mx-auto">
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-base font-bold text-white flex items-center gap-2">
-                <Camera className="w-5 h-5 text-navy-400" /> Point Camera at QR Code
+                <Camera className="w-5 h-5 text-navy-400" /> Outside Camera QR Viewfinder
               </h2>
               <button
                 onClick={() => setPhase({ kind: 'choose_method' })}
@@ -416,7 +428,7 @@ export default function Scan() {
 
               <div className="absolute inset-8 border-2 border-dashed border-navy-500/60 rounded-xl pointer-events-none flex items-center justify-center">
                 <span className="bg-zinc-950/80 text-xs px-3 py-1.5 rounded text-navy-300 font-medium">
-                  Align QR Code inside frame
+                  Align Lecturer QR Code inside frame
                 </span>
               </div>
             </div>
@@ -425,7 +437,7 @@ export default function Scan() {
               <p className="text-xs text-red-400 mb-4">{cameraError}</p>
             ) : (
               <p className="text-xs text-zinc-400 mb-4">
-                Scanning for lecturer presentation code...
+                Rear camera active. Scanning display...
               </p>
             )}
 
@@ -441,7 +453,7 @@ export default function Scan() {
         {phase.kind === 'submitting' && (
           <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-8 flex flex-col items-center max-w-md mx-auto">
             <Loader2 className="w-8 h-8 animate-spin text-navy-400 mb-3" />
-            <p className="text-sm text-zinc-400">Recording your attendance...</p>
+            <p className="text-sm text-zinc-400">Recording live attendance update...</p>
           </div>
         )}
 
@@ -450,7 +462,7 @@ export default function Scan() {
             <div className="w-16 h-16 rounded-full bg-blue-950 flex items-center justify-center mx-auto mb-4">
               <CheckCircle2 className="w-10 h-10 text-blue-400" />
             </div>
-            <h2 className="text-xl font-bold text-white mb-1">Checked In Successfully!</h2>
+            <h2 className="text-xl font-bold text-white mb-1">Successfully Checked In!</h2>
             <p className="text-base text-zinc-300 mb-5">for {phase.sessionName}</p>
 
             <div className="bg-zinc-800 rounded-xl p-4 mb-6 text-left space-y-2">
@@ -461,13 +473,13 @@ export default function Scan() {
               </div>
               <div className="flex items-center gap-2">
                 <Clock className="w-5 h-5 text-navy-400" />
-                <span className="text-sm text-zinc-400">Check-In Time</span>
+                <span className="text-sm text-zinc-400">Time Recorded</span>
                 <span className="ml-auto text-sm font-medium text-white">{formatTime(phase.time)}</span>
               </div>
             </div>
 
             <p className="text-xs text-amber-400 font-medium">
-              ⚠️ Remember: You must check out at the end of class to be marked fully present!
+              ⚠️ Remember to use Bluetooth or QR to check out at the end of class!
             </p>
           </div>
         )}
@@ -477,7 +489,7 @@ export default function Scan() {
             <div className="w-16 h-16 rounded-full bg-green-950 flex items-center justify-center mx-auto mb-4">
               <CheckCircle2 className="w-10 h-10 text-green-400" />
             </div>
-            <h2 className="text-xl font-bold text-white mb-1">Fully Marked Present!</h2>
+            <h2 className="text-xl font-bold text-white mb-1">Successfully Checked Out!</h2>
             <p className="text-base text-zinc-300 mb-5">for {phase.sessionName}</p>
 
             <div className="bg-zinc-800 rounded-xl p-4 mb-6 text-left space-y-2">
@@ -488,12 +500,12 @@ export default function Scan() {
               </div>
               <div className="flex items-center gap-2">
                 <Clock className="w-5 h-5 text-navy-400" />
-                <span className="text-sm text-zinc-400">Check-Out Time</span>
+                <span className="text-sm text-zinc-400">Time Recorded</span>
                 <span className="ml-auto text-sm font-medium text-white">{formatTime(phase.time)}</span>
               </div>
             </div>
 
-            <p className="text-xs text-zinc-500">Attendance completed. Have a great day!</p>
+            <p className="text-xs text-zinc-500">Attendance completed fully. Have a great day!</p>
           </div>
         )}
 
@@ -507,7 +519,7 @@ export default function Scan() {
               Hi {phase.person.full_name}, you have already checked in for {phase.sessionName}.
             </p>
             <p className="text-xs text-amber-400 font-medium">
-              Don't forget to check out at the end of class!
+              Ready to check out? Use the check-out link when class ends!
             </p>
           </div>
         )}
@@ -519,7 +531,7 @@ export default function Scan() {
             </div>
             <h2 className="text-lg font-semibold text-white mb-1">Already Marked Present</h2>
             <p className="text-sm text-zinc-400 mb-4">
-              Hi {phase.person.full_name}, you've already completed both checks for {phase.sessionName}.
+              Hi {phase.person.full_name}, you have completed both check-in and check-out for {phase.sessionName}.
             </p>
             <p className="text-xs text-zinc-500">You can close this tab now.</p>
           </div>
