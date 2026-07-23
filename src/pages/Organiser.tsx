@@ -9,13 +9,10 @@ import {
   LogIn,
   UserPlus,
   Home as HomeIcon,
-  RefreshCw,
   Copy,
   Check,
   Users,
   Clock,
-  CheckCircle,
-  ExternalLink,
   ShieldCheck,
   Download,
   History,
@@ -202,7 +199,7 @@ export default function Organiser() {
     loadPastSessions(pendingTeacher.teacher_id);
   };
 
-  // Handle Lecturer Registration with flexible BR status check & Resend trigger
+  // Handle Lecturer Registration with Supabase Edge Function notification trigger
   const handleRegisterLecturer = async (e: React.FormEvent) => {
     e.preventDefault();
     setRegStatus(null);
@@ -250,34 +247,22 @@ export default function Organiser() {
         await supabase.from('teacher_modules').upsert(moduleRows);
       }
 
-      // Send email notification via Resend API using Vite environment variable
-      const resendApiKey = import.meta.env.VITE_RESEND_API_KEY;
-      const adminEmail = import.meta.env.VITE_ADMIN_EMAIL || 'delivery@resend.dev';
+      // Trigger the secure Supabase Edge Function for email notification
+      try {
+        const { error: fnError } = await supabase.functions.invoke('send-teacher-notification', {
+          body: {
+            fullName: cleanName,
+            schoolId: cleanId,
+            approvalStatus: approvalStatus,
+            modulesList: modulesList,
+          },
+        });
 
-      if (resendApiKey) {
-        try {
-          await fetch('https://api.resend.com/emails', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': `Bearer ${resendApiKey}`,
-            },
-            body: JSON.stringify({
-              from: 'onboarding@resend.dev',
-              to: adminEmail,
-              subject: `New Lecturer Registration: ${cleanName} (${cleanId}) - [${approvalStatus.toUpperCase()}]`,
-              html: `<p>A new lecturer has registered on Liz AI Attendance:</p>
-                     <ul>
-                       <li><strong>Name:</strong> ${cleanName}</li>
-                       <li><strong>Teacher ID:</strong> ${cleanId}</li>
-                       <li><strong>Status:</strong> ${approvalStatus}</li>
-                       <li><strong>Modules:</strong> ${modulesList.join(', ')}</li>
-                     </ul>`,
-            }),
-          });
-        } catch (emailErr) {
-          console.error('Failed to trigger email notification:', emailErr);
+        if (fnError) {
+          console.error('Edge function notification error:', fnError);
         }
+      } catch (emailErr) {
+        console.error('Failed to trigger email notification function:', emailErr);
       }
 
       if (approvalStatus === 'approved') {
@@ -845,294 +830,187 @@ export default function Organiser() {
                       onClick={handleEndSession}
                       className="px-4 py-2.5 rounded-xl bg-rose-600/20 border border-rose-500/30 hover:bg-rose-600/30 text-rose-400 font-bold text-xs flex items-center justify-center gap-2 transition shrink-0"
                     >
-                      <Square className="w-4 h-4 fill-current" /> End Session
+                      <Square className="w-4 h-4" /> End Session
                     </button>
                   )}
                 </div>
 
-                <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                    Session Controls
-                  </h3>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    <button
-                      onClick={sessionMode === 'ended' ? handleStartSession : () => setSessionMode('checkin')}
-                      disabled={sessionLoading || sessionMode === 'checkin'}
-                      className={`py-4 px-3 rounded-xl font-bold text-xs flex flex-col items-center justify-center gap-2 border transition ${
-                        sessionMode === 'checkin'
-                          ? 'bg-emerald-600/20 border-emerald-500 text-emerald-400 shadow-lg shadow-emerald-950'
-                          : 'bg-[#060a12] border-slate-800 text-slate-300 hover:bg-slate-800/50 hover:border-slate-700'
-                      }`}
-                    >
-                      <Play className="w-5 h-5" />
-                      <span>1. Check-In</span>
-                    </button>
-
-                    <button
-                      onClick={handlePauseSession}
-                      disabled={sessionMode === 'ended' || sessionMode === 'paused'}
-                      className={`py-4 px-3 rounded-xl font-bold text-xs flex flex-col items-center justify-center gap-2 border transition ${
-                        sessionMode === 'paused'
-                          ? 'bg-amber-600/20 border-amber-500 text-amber-400'
-                          : 'bg-[#060a12] border-slate-800 text-slate-300 hover:bg-slate-800/50 hover:border-slate-700 disabled:opacity-30'
-                      }`}
-                    >
-                      <Pause className="w-5 h-5" />
-                      <span>2. Pause</span>
-                    </button>
-
-                    <button
-                      onClick={handleCheckoutSession}
-                      disabled={sessionMode === 'ended' || sessionMode === 'checkout'}
-                      className={`py-4 px-3 rounded-xl font-bold text-xs flex flex-col items-center justify-center gap-2 border transition ${
-                        sessionMode === 'checkout'
-                          ? 'bg-emerald-600/20 border-emerald-500 text-emerald-400 shadow-lg shadow-emerald-950'
-                          : 'bg-[#060a12] border-slate-800 text-slate-300 hover:bg-slate-800/50 hover:border-slate-700 disabled:opacity-30'
-                      }`}
-                    >
-                      <ExternalLink className="w-5 h-5" />
-                      <span>3. Check-Out</span>
-                    </button>
-
-                    <button
-                      onClick={handleEndSession}
-                      disabled={sessionMode === 'ended'}
-                      className="py-4 px-3 rounded-xl font-bold text-xs flex flex-col items-center justify-center gap-2 border bg-[#060a12] border-slate-800 text-slate-300 hover:bg-rose-500/10 hover:border-rose-500/30 hover:text-rose-400 transition disabled:opacity-30"
-                    >
-                      <Square className="w-5 h-5" />
-                      <span>4. End Session</span>
-                    </button>
-                  </div>
-                </div>
-
-                {sessionMode !== 'ended' && sessionId ? (
-                  <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-8 flex flex-col items-center text-center shadow-xl space-y-4">
-                    <div
-                      className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold border ${
-                        sessionMode === 'checkout'
-                          ? 'bg-amber-500/10 text-amber-400 border-amber-500/20'
-                          : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                      }`}
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      {sessionMode === 'checkin' && 'Class Check-In Active'}
-                      {sessionMode === 'checkout' && 'Class Check-Out Active'}
-                      {sessionMode === 'paused' && 'Session Paused'}
+                {sessionMode === 'ended' ? (
+                  <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-8 text-center space-y-4 shadow-xl">
+                    <div className="w-16 h-16 rounded-2xl bg-cyan-600/20 border border-cyan-500/30 flex items-center justify-center text-cyan-400 mx-auto">
+                      <Play className="w-8 h-8 ml-1" />
                     </div>
-
-                    {sessionMode !== 'paused' && (
-                      <p className="text-xs text-slate-400 flex items-center gap-1.5">
-                        <RefreshCw className="w-3.5 h-3.5 text-cyan-400 animate-spin" /> Token auto-rotates every 15 seconds
+                    <div className="space-y-1">
+                      <h3 className="text-lg font-bold text-white">Start a New Attendance Session</h3>
+                      <p className="text-slate-400 text-xs max-w-sm mx-auto">
+                        Select your module above and start a live session to generate rotating QR codes for your students.
                       </p>
-                    )}
-
-                    {sessionMode !== 'paused' ? (
-                      <div className="p-5 bg-white rounded-2xl shadow-2xl border-4 border-slate-800">
-                        <QRCodeSVG value={qrScanUrl} size={210} includeMargin={true} />
-                      </div>
-                    ) : (
-                      <div className="p-16 bg-[#060a12] border border-slate-800 rounded-2xl text-slate-500 text-xs font-medium">
-                        QR Display Paused
-                      </div>
-                    )}
-
-                    <div className="w-full max-w-sm flex items-center gap-2 p-2 bg-[#060a12] border border-slate-800 rounded-xl">
-                      <input
-                        type="text"
-                        readOnly
-                        value={qrScanUrl}
-                        className="bg-transparent text-xs text-slate-400 w-full focus:outline-none truncate px-2"
-                      />
-                      <button
-                        onClick={handleCopyLink}
-                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-1 shrink-0 transition"
-                      >
-                        {copiedLink ? (
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                        <span>{copiedLink ? 'Copied' : 'Copy'}</span>
-                      </button>
                     </div>
+                    <button
+                      onClick={handleStartSession}
+                      disabled={sessionLoading || !selectedModule}
+                      className="px-6 py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-sm transition shadow-lg disabled:opacity-50"
+                    >
+                      {sessionLoading ? 'Starting...' : 'Start Live Session'}
+                    </button>
                   </div>
                 ) : (
-                  <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-12 text-center text-slate-500 text-xs shadow-xl">
-                    Select a module and click <strong>1. Check-In</strong> to launch attendance screen.
+                  <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-8 text-center space-y-6 shadow-xl">
+                    <div className="bg-white p-4 rounded-2xl inline-block shadow-2xl border-4 border-slate-800">
+                      <QRCodeSVG value={qrScanUrl} size={220} level="H" />
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-center gap-3">
+                      <button
+                        onClick={handleCopyLink}
+                        className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs flex items-center gap-2 border border-slate-700 transition"
+                      >
+                        {copiedLink ? <Check className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+                        {copiedLink ? 'Copied Link!' : 'Copy Check-in Link'}
+                      </button>
+
+                      {sessionMode === 'checkin' && (
+                        <button
+                          onClick={handlePauseSession}
+                          className="px-4 py-2.5 rounded-xl bg-amber-600/20 hover:bg-amber-600/30 text-amber-400 font-semibold text-xs flex items-center gap-2 border border-amber-500/30 transition"
+                        >
+                          <Pause className="w-4 h-4" /> Pause Session
+                        </button>
+                      )}
+
+                      {sessionMode === 'paused' && (
+                        <button
+                          onClick={() => setSessionMode('checkin')}
+                          className="px-4 py-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-400 font-semibold text-xs flex items-center gap-2 border border-emerald-500/30 transition"
+                        >
+                          <Play className="w-4 h-4" /> Resume Check-in
+                        </button>
+                      )}
+
+                      {sessionMode !== 'checkout' && (
+                        <button
+                          onClick={handleCheckoutSession}
+                          className="px-4 py-2.5 rounded-xl bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-400 font-semibold text-xs flex items-center gap-2 border border-cyan-500/30 transition"
+                        >
+                          <Clock className="w-4 h-4" /> Enable Check-Out Mode
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
 
               <div className="lg:col-span-5 space-y-6">
                 <div className="grid grid-cols-2 gap-4">
-                  <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-5 shadow-xl space-y-1">
-                    <div className="flex items-center gap-2 text-amber-400 text-xs font-bold uppercase tracking-wider">
-                      <Clock className="w-4 h-4" /> CHECKED IN
-                    </div>
-                    <div className="text-3xl font-extrabold text-white">{pendingCheckoutCount}</div>
-                    <p className="text-[11px] text-slate-400">Pending Check-Out</p>
+                  <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-5 shadow-xl">
+                    <p className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Checked In</p>
+                    <p className="text-3xl font-black text-white mt-1">{pendingCheckoutCount}</p>
                   </div>
-
-                  <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-5 shadow-xl space-y-1">
-                    <div className="flex items-center gap-2 text-emerald-400 text-xs font-bold uppercase tracking-wider">
-                      <CheckCircle className="w-4 h-4" /> FULLY PRESENT
-                    </div>
-                    <div className="text-3xl font-extrabold text-white">{fullyPresentCount}</div>
-                    <p className="text-[11px] text-slate-400">Completed both scans</p>
+                  <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-5 shadow-xl">
+                    <p className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Checked Out</p>
+                    <p className="text-3xl font-black text-emerald-400 mt-1">{fullyPresentCount}</p>
                   </div>
                 </div>
 
                 <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
                   <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-slate-200 text-xs font-bold uppercase tracking-wider">
-                      <Users className="w-4 h-4 text-cyan-400" /> Live Attendee Stream
-                    </div>
-                    <span className="px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-semibold">
-                      Total: {liveCheckins.length}
-                    </span>
+                    <h3 className="font-bold text-sm text-white flex items-center gap-2">
+                      <Users className="w-4 h-4 text-cyan-400" /> Live Attendees ({liveCheckins.length})
+                    </h3>
                   </div>
 
-                  {liveCheckins.length > 0 ? (
-                    <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
-                      {liveCheckins.map((item) => {
-                        const isCompleted = Boolean(item.checked_out_at);
-                        return (
-                          <div
-                            key={item.id}
-                            className="p-4 rounded-xl bg-[#060a12] border border-slate-800/80 flex items-center justify-between gap-3 hover:border-slate-700 transition"
-                          >
-                            <div>
-                              <h4 className="font-bold text-sm text-white">
-                                {item.people?.full_name || 'Student'}
-                              </h4>
-                              <p className="text-xs text-slate-400 font-mono mt-0.5">
-                                ID: {item.people?.student_number || 'N/A'}
-                              </p>
-                            </div>
-
-                            <div className="flex flex-col items-end gap-1">
-                              <span
-                                className={`px-2.5 py-1 rounded-full text-[10px] font-bold tracking-wider uppercase border ${
-                                  isCompleted
-                                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
-                                    : 'bg-amber-500/10 text-amber-400 border-amber-500/20'
-                                }`}
-                              >
-                                {isCompleted ? 'Fully Present' : 'Checked In'}
-                              </span>
-                            </div>
+                  <div className="max-h-72 overflow-y-auto space-y-2 pr-1">
+                    {liveCheckins.length === 0 ? (
+                      <p className="text-xs text-slate-500 text-center py-8">No students checked in yet.</p>
+                    ) : (
+                      liveCheckins.map((item) => (
+                        <div
+                          key={item.id}
+                          className="flex items-center justify-between p-3 rounded-xl bg-[#060a12] border border-slate-800 text-xs"
+                        >
+                          <div>
+                            <p className="font-bold text-slate-200">{item.people?.full_name || 'Unknown Student'}</p>
+                            <p className="text-slate-400 text-[10px]">{item.people?.student_number || 'N/A'}</p>
                           </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="py-12 text-center text-slate-500 text-xs">
-                      No attendee activity recorded yet.
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div className="bg-[#0d1527] border border-cyan-500/30 rounded-2xl p-6 shadow-xl space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-cyan-600/20 border border-cyan-500/40 flex items-center justify-center text-cyan-400">
-                    <FileSpreadsheet className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="text-base font-bold text-white">Comprehensive Module Reports</h3>
-                    <p className="text-xs text-slate-400">
-                      Download a master spreadsheet containing all sessions created for a chosen module.
-                    </p>
+                          <span
+                            className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold border ${
+                              item.checked_out_at
+                                ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                                : 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20'
+                            }`}
+                          >
+                            {item.checked_out_at ? 'Checked Out' : 'Active'}
+                          </span>
+                        </div>
+                      ))
+                    )}
                   </div>
                 </div>
-
-                {availableModules.length > 0 && (
-                  <div className="flex items-center gap-3">
-                    <select
-                      id="comp-module-select"
-                      className="bg-[#060a12] border border-slate-700 text-white text-xs font-bold rounded-xl px-4 py-2.5 focus:outline-none focus:border-cyan-500"
-                    >
-                      {availableModules.map((m) => (
-                        <option key={m} value={m}>
-                          Module: {m}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      onClick={() => {
-                        const selectEl = document.getElementById('comp-module-select') as HTMLSelectElement;
-                        if (selectEl) downloadModuleComprehensiveReport(selectEl.value);
-                      }}
-                      className="px-4 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs flex items-center gap-2 transition shadow-lg shrink-0"
-                    >
-                      <Download className="w-4 h-4" /> Download Master Spreadsheet
-                    </button>
-                  </div>
-                )}
               </div>
             </div>
 
             <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <History className="w-5 h-5 text-cyan-400" />
-                  <h3 className="text-base font-bold text-white">Individual Session Reports (Daily Logs)</h3>
-                </div>
-                <p className="text-xs text-slate-400">
-                  Select any previous session to download its specific report.
-                </p>
+                <h3 className="font-bold text-sm text-white flex items-center gap-2">
+                  <History className="w-4 h-4 text-cyan-400" /> Past Sessions & Reports
+                </h3>
               </div>
 
-              {pastSessions.length > 0 ? (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-800 text-slate-400 uppercase tracking-wider">
-                        <th className="py-3 px-4">Module</th>
-                        <th className="py-3 px-4">Started At</th>
-                        <th className="py-3 px-4">Status</th>
-                        <th className="py-3 px-4 text-right">Action</th>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#060a12] text-slate-400 border-b border-slate-800">
+                    <tr>
+                      <th className="p-3 font-semibold">Module</th>
+                      <th className="p-3 font-semibold">Started At</th>
+                      <th className="p-3 font-semibold">Status</th>
+                      <th className="p-3 font-semibold text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {pastSessions.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="text-center text-slate-500 py-6">
+                          No past sessions found.
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/60">
-                      {pastSessions.map((s) => (
-                        <tr key={s.id} className="hover:bg-slate-800/30 transition">
-                          <td className="py-3.5 px-4 font-bold text-white">{s.module_code}</td>
-                          <td className="py-3.5 px-4 text-slate-300">
-                            {new Date(s.started_at).toLocaleString()}
+                    ) : (
+                      pastSessions.map((session) => (
+                        <tr key={session.id} className="hover:bg-slate-800/30 transition">
+                          <td className="p-3 font-bold text-slate-200">{session.module_code}</td>
+                          <td className="p-3 text-slate-400">
+                            {new Date(session.started_at).toLocaleString()}
                           </td>
-                          <td className="py-3.5 px-4">
+                          <td className="p-3">
                             <span
-                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                                s.active
-                                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
-                                  : 'bg-slate-800 text-slate-400'
+                              className={`px-2 py-0.5 rounded text-[10px] font-semibold border ${
+                                session.active
+                                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                                  : 'bg-slate-800 text-slate-400 border-slate-700'
                               }`}
                             >
-                              {s.active ? 'LIVE' : 'ENDED'}
+                              {session.active ? 'Active' : 'Ended'}
                             </span>
                           </td>
-                          <td className="py-3.5 px-4 text-right">
+                          <td className="p-3 text-right space-x-2">
                             <button
-                              onClick={() => downloadSessionExcel(s.id, s.module_code)}
-                              className="px-3 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-500/30 hover:bg-emerald-600/30 text-emerald-400 font-semibold text-xs inline-flex items-center gap-1.5 transition"
+                              onClick={() => downloadSessionExcel(session.id, session.module_code)}
+                              className="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 text-cyan-400 font-semibold border border-cyan-500/30 transition inline-flex items-center gap-1.5"
                             >
-                              <Download className="w-3.5 h-3.5" /> Download Report
+                              <FileSpreadsheet className="w-3.5 h-3.5" /> Session Report
+                            </button>
+                            <button
+                              onClick={() => downloadModuleComprehensiveReport(session.module_code)}
+                              className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold border border-slate-700 transition inline-flex items-center gap-1.5"
+                            >
+                              <Download className="w-3.5 h-3.5" /> Module Overview
                             </button>
                           </td>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div className="text-center py-8 text-xs text-slate-500">
-                  No previous sessions recorded yet.
-                </div>
-              )}
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )}
