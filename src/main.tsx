@@ -1,21 +1,53 @@
-import { StrictMode } from 'react';
-import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
-import Registration from './pages/Registration';
+import { BrowserRouter, Routes, Route, Link } from 'react-router-dom';
 import Organiser from './pages/Organiser';
+import Register from './pages/Registration';
 import Scan from './pages/Scan';
-import Reports from './pages/Reports';
-import './index.css';
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
+function Home() {
+  return (
+    <div className="min-h-screen bg-zinc-950 text-white flex flex-col items-center justify-center p-6">
+      <div className="max-w-md w-full bg-zinc-900 border border-zinc-800 rounded-2xl p-8 text-center space-y-6">
+        <h1 className="text-3xl font-extrabold tracking-tight text-white">Liz AI Attendance</h1>
+        <p className="text-zinc-400 text-sm">
+          Seamless classroom check-in system for students and organisers.
+        </p>
+
+        <div className="space-y-3 pt-2">
+          <Link
+            to="/scan"
+            className="block w-full py-3.5 px-4 rounded-xl bg-navy-500 hover:bg-navy-400 text-zinc-950 font-bold transition text-sm"
+          >
+            Student QR Scanner
+          </Link>
+          
+          <Link
+            to="/register"
+            className="block w-full py-3.5 px-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-semibold border border-zinc-700 transition text-sm"
+          >
+            New Student Registration
+          </Link>
+
+          <Link
+            to="/organiser"
+            className="block w-full py-3.5 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-400 font-medium text-xs transition border border-zinc-800/80"
+          >
+            Lecturer / Organiser Portal
+          </Link>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  return (
     <BrowserRouter>
       <Routes>
-        <Route path="/" element={<Registration />} />
-        <Route path="/organiser" element={<Organiser />} />
+        <Route path="/" element={<Home />} />
         <Route path="/scan" element={<Scan />} />
-        <Route path="/reports" element={<Reports />} />
+        <Route path="/register" element={<Register />} />
+        <Route path="/organiser" element={<Organiser />} />
       </Routes>
     </BrowserRouter>
-  </StrictMode>
-);
+  );
+}
