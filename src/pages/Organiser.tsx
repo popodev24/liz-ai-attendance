@@ -758,7 +758,7 @@ export default function Organiser() {
                       type="text"
                       value={modulesInput}
                       onChange={(e) => setModulesInput(e.target.value)}
-                      placeholder="e.g. CS101, MATH201"
+                      placeholder="e.g. LAW101, MATH201"
                       className="w-full px-4 py-3 rounded-xl bg-[#060a12] border border-slate-800 text-white focus:outline-none focus:border-cyan-500 text-sm"
                       required
                     />
