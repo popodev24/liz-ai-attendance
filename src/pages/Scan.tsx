@@ -9,11 +9,9 @@ import {
   UserCheck,
   Clock,
   XCircle,
-  Bluetooth,
-  Camera,
+  QrCode,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import DualCheckIn from '../components/DualCheckIn';
 
 type Person = {
   id: string;
@@ -22,14 +20,15 @@ type Person = {
   role: string;
 };
 
+type ScanType = 'checkin' | 'checkout';
+
 type Phase =
   | { kind: 'loading' }
   | { kind: 'inactive' }
-  | { kind: 'choose_method' }
-  | { kind: 'submitting'; person: Person }
+  | { kind: 'ready'; person: Person; sessionName: string; scanType: ScanType }
+  | { kind: 'submitting' }
   | { kind: 'checkin_success'; person: Person; time: string; sessionName: string }
   | { kind: 'checkout_success'; person: Person; time: string; sessionName: string }
-  | { kind: 'already_checked_in'; person: Person; sessionName: string }
   | { kind: 'already_present'; person: Person; sessionName: string }
   | { kind: 'error'; message: string };
 
@@ -46,21 +45,29 @@ function formatTime(iso: string) {
 export default function Scan() {
   const [params] = useSearchParams();
   const rawSessionId = params.get('session');
+  
+  const typeParam = params.get('type');
+  const scanType: ScanType = typeParam === 'checkout' ? 'checkout' : 'checkin';
 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(rawSessionId);
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
-  const [sessionName, setSessionName] = useState<string>('this session');
 
   const loggedInStudentStr = localStorage.getItem('liz_student');
   const loggedInStudent: Person | null = loggedInStudentStr ? JSON.parse(loggedInStudentStr) : null;
 
-  // Validate session on mount
+  // Validate session and student on mount
   useEffect(() => {
     let cancelled = false;
 
-    async function validateSession() {
+    async function validateQRScan() {
       try {
+        if (!loggedInStudent) {
+          setPhase({ kind: 'error', message: 'Please sign in to your student account first before scanning.' });
+          return;
+        }
+
         let currentSessionId: string | null = rawSessionId;
+        let sessionName = 'this session';
 
         if (!currentSessionId) {
           const { data: activeSession } = await supabase
@@ -76,7 +83,7 @@ export default function Scan() {
           if (activeSession) {
             currentSessionId = activeSession.id;
             setActiveSessionId(currentSessionId);
-            setSessionName(activeSession.session_name ?? 'this session');
+            sessionName = activeSession.session_name ?? 'this session';
           } else {
             setPhase({ kind: 'inactive' });
             return;
@@ -89,47 +96,95 @@ export default function Scan() {
             .single();
 
           if (session) {
-            setSessionName(session.session_name ?? 'this session');
+            sessionName = session.session_name ?? 'this session';
+            setActiveSessionId(currentSessionId);
+          } else {
+            setPhase({ kind: 'inactive' });
+            return;
           }
         }
 
         if (cancelled) return;
-        setPhase({ kind: 'choose_method' });
+        setPhase({ kind: 'ready', person: loggedInStudent, sessionName, scanType });
       } catch (err) {
-        console.error('Validation error:', err);
+        console.error('QR validation error:', err);
         if (!cancelled) {
-          setPhase({ kind: 'error', message: 'An error occurred validating session.' });
+          setPhase({ kind: 'error', message: 'An error occurred processing the QR scan.' });
         }
       }
     }
 
-    validateSession();
+    validateQRScan();
     return () => {
       cancelled = true;
     };
-  }, [rawSessionId]);
+  }, [rawSessionId, scanType, loggedInStudent]);
 
-  const handleBluetoothSuccess = async () => {
+  const handleConfirmQR = async () => {
     if (!activeSessionId || !loggedInStudent) return;
 
-    setPhase({ kind: 'submitting', person: loggedInStudent });
-
+    setPhase({ kind: 'submitting' });
     const nowIso = new Date().toISOString();
-    const { data: existingCheckin } = await supabase
-      .from('checkins')
-      .select('id, status')
-      .eq('session_id', activeSessionId)
-      .eq('person_id', loggedInStudent.id)
-      .maybeSingle();
 
-    if (!existingCheckin || existingCheckin.status === 'checked_in') {
-      if (!existingCheckin) {
-        setPhase({ kind: 'checkin_success', person: loggedInStudent, time: nowIso, sessionName });
+    try {
+      const { data: existingCheckin } = await supabase
+        .from('checkins')
+        .select('id, status')
+        .eq('session_id', activeSessionId)
+        .eq('person_id', loggedInStudent.id)
+        .maybeSingle();
+
+      if (scanType === 'checkin') {
+        if (!existingCheckin) {
+          const { error: insertError } = await supabase.from('checkins').insert({
+            session_id: activeSessionId,
+            person_id: loggedInStudent.id,
+            scanned_at: nowIso,
+            status: 'checked_in',
+            checkin_method: 'qr',
+          });
+          if (insertError) throw insertError;
+        }
+        
+        // Fetch session name for display
+        const { data: sessData } = await supabase.from('sessions').select('session_name').eq('id', activeSessionId).single();
+        const sName = sessData?.session_name ?? 'this session';
+
+        setPhase({ kind: 'checkin_success', person: loggedInStudent, time: nowIso, sessionName: sName });
       } else {
-        setPhase({ kind: 'checkout_success', person: loggedInStudent, time: nowIso, sessionName });
+        // Checkout
+        if (existingCheckin && existingCheckin.status === 'checked_in') {
+          const { error: updateError } = await supabase
+            .from('checkins')
+            .update({
+              checked_out_at: nowIso,
+              status: 'present',
+              checkin_method: 'qr',
+            })
+            .eq('id', existingCheckin.id);
+
+          if (updateError) throw updateError;
+        } else if (!existingCheckin) {
+          // If they missed check-in but are checking out
+          const { error: insertError } = await supabase.from('checkins').insert({
+            session_id: activeSessionId,
+            person_id: loggedInStudent.id,
+            scanned_at: nowIso,
+            checked_out_at: nowIso,
+            status: 'present',
+            checkin_method: 'qr',
+          });
+          if (insertError) throw insertError;
+        }
+
+        const { data: sessData } = await supabase.from('sessions').select('session_name').eq('id', activeSessionId).single();
+        const sName = sessData?.session_name ?? 'this session';
+
+        setPhase({ kind: 'checkout_success', person: loggedInStudent, time: nowIso, sessionName: sName });
       }
-    } else {
-      setPhase({ kind: 'already_present', person: loggedInStudent, sessionName });
+    } catch (err: any) {
+      console.error('QR submission error:', err);
+      setPhase({ kind: 'error', message: err.message || 'Failed to record attendance via QR.' });
     }
   };
 
@@ -141,13 +196,13 @@ export default function Scan() {
             <GraduationCap className="w-7 h-7 text-zinc-950" strokeWidth={2} />
           </div>
           <h1 className="text-2xl font-bold text-white tracking-tight">Liz AI Attendance</h1>
-          <p className="text-sm text-zinc-400 mt-1">Bluetooth Proximity Verification</p>
+          <p className="text-sm text-zinc-400 mt-1">QR Code Proximity Verification</p>
         </div>
 
         {phase.kind === 'loading' && (
           <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-8 flex flex-col items-center">
             <Loader2 className="w-8 h-8 animate-spin text-navy-400 mb-3" />
-            <p className="text-sm text-zinc-400">Locating active session...</p>
+            <p className="text-sm text-zinc-400">Verifying QR session...</p>
           </div>
         )}
 
@@ -158,60 +213,60 @@ export default function Scan() {
             </div>
             <h2 className="text-lg font-semibold text-white mb-2">No Active Session Found</h2>
             <p className="text-sm text-zinc-400 mb-6">
-              There is currently no active class session available for check-in.
+              The scanned QR code does not point to an active class session.
             </p>
             <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-zinc-400 hover:text-navy-400 transition">
-              <ArrowLeft className="w-4 h-4" /> Back to Sign In
+              <ArrowLeft className="w-4 h-4" /> Back to Home
             </Link>
           </div>
         )}
 
-        {phase.kind === 'choose_method' && activeSessionId && loggedInStudent && (
-          <div className="space-y-6">
-            <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-6 sm:p-8 max-w-lg mx-auto text-center">
-              <div className="w-12 h-12 rounded-xl bg-blue-500/10 text-blue-400 flex items-center justify-center mx-auto mb-3">
-                <Bluetooth className="w-6 h-6" />
-              </div>
-              <h2 className="text-xl font-bold text-white mb-2">Bluetooth Attendance</h2>
-              <p className="text-sm text-zinc-400 mb-6">
-                Connect to the lecturer's Bluetooth beacon. Note: You must perform this action <strong className="text-white">twice</strong>—once when checking in and once when checking out.
-              </p>
-
-              <div className="p-4 bg-zinc-800/50 rounded-xl border border-zinc-700/60 mb-6">
-                <DualCheckIn
-                  sessionId={activeSessionId}
-                  studentId={loggedInStudent.id}
-                  onSuccess={handleBluetoothSuccess}
-                />
-              </div>
-
-              {/* Native camera QR alternative tip */}
-              <div className="flex items-center justify-center gap-2 text-xs text-zinc-400 bg-zinc-800/30 p-3 rounded-lg border border-zinc-700/40 mb-6">
-                <Camera className="w-4 h-4 text-zinc-400 shrink-0" />
-                <span>Prefer QR? You can scan the lecturer's QR code anytime using your phone's <strong>native camera app</strong>.</span>
-              </div>
-
-              <div className="text-xs text-zinc-500 flex items-center justify-center gap-1.5">
-                <UserCheck className="w-4 h-4 text-navy-400" />
-                <span>Student: <strong className="text-zinc-300">{loggedInStudent.full_name}</strong></span>
-              </div>
+        {phase.kind === 'ready' && (
+          <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-6 sm:p-8 max-w-lg mx-auto text-center">
+            <div className="w-12 h-12 rounded-xl bg-green-500/10 text-green-400 flex items-center justify-center mx-auto mb-3">
+              <QrCode className="w-6 h-6" />
             </div>
+            <h2 className="text-xl font-bold text-white mb-1">
+              {phase.scanType === 'checkin' ? 'QR Code Check-In' : 'QR Code Check-Out'}
+            </h2>
+            <p className="text-sm text-zinc-400 mb-6">
+              Session: <strong className="text-zinc-200">{phase.sessionName}</strong>
+            </p>
+
+            <div className="p-4 bg-zinc-800/50 rounded-xl border border-zinc-700/60 mb-6 space-y-4">
+              <div className="text-xs text-zinc-400 flex items-center justify-center gap-1.5">
+                <UserCheck className="w-4 h-4 text-navy-400" />
+                <span>Student: <strong className="text-zinc-200">{phase.person.full_name}</strong> ({phase.person.student_number})</span>
+              </div>
+
+              <button
+                onClick={handleConfirmQR}
+                className="w-full py-4 px-6 rounded-xl bg-green-600 hover:bg-green-500 text-white font-semibold flex items-center justify-center gap-2 shadow-lg shadow-green-600/30 transition"
+              >
+                <CheckCircle2 className="w-5 h-5" />
+                <span>Confirm {phase.scanType === 'checkin' ? 'Check-In' : 'Check-Out'}</span>
+              </button>
+            </div>
+
+            <Link to="/" className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-navy-400 transition">
+              <ArrowLeft className="w-3.5 h-3.5" /> Cancel / Back to Dashboard
+            </Link>
           </div>
         )}
 
         {phase.kind === 'submitting' && (
           <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-8 flex flex-col items-center max-w-md mx-auto">
             <Loader2 className="w-8 h-8 animate-spin text-navy-400 mb-3" />
-            <p className="text-sm text-zinc-400">Recording live attendance update...</p>
+            <p className="text-sm text-zinc-400">Recording attendance via QR...</p>
           </div>
         )}
 
         {phase.kind === 'checkin_success' && (
           <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-8 text-center max-w-md mx-auto">
-            <div className="w-16 h-16 rounded-full bg-blue-950 flex items-center justify-center mx-auto mb-4">
-              <CheckCircle2 className="w-10 h-10 text-blue-400" />
+            <div className="w-16 h-16 rounded-full bg-green-950 flex items-center justify-center mx-auto mb-4">
+              <CheckCircle2 className="w-10 h-10 text-green-400" />
             </div>
-            <h2 className="text-xl font-bold text-white mb-1">Check-In Recorded!</h2>
+            <h2 className="text-xl font-bold text-white mb-1">Check-In Recorded via QR!</h2>
             <p className="text-base text-zinc-300 mb-5">for {phase.sessionName}</p>
 
             <div className="bg-zinc-800 rounded-xl p-4 mb-6 text-left space-y-2">
@@ -227,9 +282,9 @@ export default function Scan() {
               </div>
             </div>
 
-            <p className="text-xs text-amber-400 font-medium">
-              ⚠️ Remember: You must connect via Bluetooth a second time to check out when class ends!
-            </p>
+            <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-zinc-400 hover:text-navy-400 transition">
+              <ArrowLeft className="w-4 h-4" /> Return to Dashboard
+            </Link>
           </div>
         )}
 
@@ -238,7 +293,7 @@ export default function Scan() {
             <div className="w-16 h-16 rounded-full bg-green-950 flex items-center justify-center mx-auto mb-4">
               <CheckCircle2 className="w-10 h-10 text-green-400" />
             </div>
-            <h2 className="text-xl font-bold text-white mb-1">Check-Out Recorded Successfully!</h2>
+            <h2 className="text-xl font-bold text-white mb-1">Check-Out Recorded via QR!</h2>
             <p className="text-base text-zinc-300 mb-5">for {phase.sessionName}</p>
 
             <div className="bg-zinc-800 rounded-xl p-4 mb-6 text-left space-y-2">
@@ -254,20 +309,9 @@ export default function Scan() {
               </div>
             </div>
 
-            <p className="text-xs text-zinc-500">Attendance fully completed. Have a great day!</p>
-          </div>
-        )}
-
-        {phase.kind === 'already_present' && (
-          <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-8 text-center max-w-md mx-auto">
-            <div className="w-14 h-14 rounded-full bg-green-950 flex items-center justify-center mx-auto mb-4">
-              <CheckCircle2 className="w-8 h-8 text-green-400" />
-            </div>
-            <h2 className="text-lg font-semibold text-white mb-1">Already Marked Present</h2>
-            <p className="text-sm text-zinc-400 mb-4">
-              Hi {phase.person.full_name}, you have already completed both check-in and check-out for this session.
-            </p>
-            <p className="text-xs text-zinc-500">You can close this tab now.</p>
+            <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-zinc-400 hover:text-navy-400 transition">
+              <ArrowLeft className="w-4 h-4" /> Return to Dashboard
+            </Link>
           </div>
         )}
 
@@ -279,7 +323,7 @@ export default function Scan() {
             <h2 className="text-lg font-semibold text-white mb-2">Notice</h2>
             <p className="text-sm text-zinc-400 mb-6">{phase.message}</p>
             <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-zinc-400 hover:text-navy-400 transition">
-              <ArrowLeft className="w-4 h-4" /> Back to Sign In
+              <ArrowLeft className="w-4 h-4" /> Back to Home
             </Link>
           </div>
         )}
