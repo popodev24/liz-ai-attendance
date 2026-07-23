@@ -1,7 +1,10 @@
+import React from 'react';
+import ReactDOM from 'react-dom/client';
 import { BrowserRouter, Routes, Route, Link } from 'react-router-dom';
 import Organiser from './pages/Organiser';
-import Register from './pages/Registration';
+import Registration from './pages/Registration';
 import Scan from './pages/Scan';
+import './index.css';
 
 function Home() {
   return (
@@ -15,7 +18,7 @@ function Home() {
         <div className="space-y-3 pt-2">
           <Link
             to="/scan"
-            className="block w-full py-3.5 px-4 rounded-xl bg-navy-500 hover:bg-navy-400 text-zinc-950 font-bold transition text-sm"
+            className="block w-full py-3.5 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold transition text-sm"
           >
             Student QR Scanner
           </Link>
@@ -29,7 +32,7 @@ function Home() {
 
           <Link
             to="/organiser"
-            className="block w-full py-3.5 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-400 font-medium text-xs transition border border-zinc-800/80"
+            className="block w-full py-3.5 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-zinc-200 font-medium text-xs transition border border-zinc-800/80"
           >
             Lecturer / Organiser Portal
           </Link>
@@ -39,15 +42,15 @@ function Home() {
   );
 }
 
-export default function App() {
-  return (
+ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
+  <React.StrictMode>
     <BrowserRouter>
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/scan" element={<Scan />} />
-        <Route path="/register" element={<Register />} />
+        <Route path="/register" element={<Registration />} />
         <Route path="/organiser" element={<Organiser />} />
       </Routes>
     </BrowserRouter>
-  );
-}
+  </React.StrictMode>
+);
