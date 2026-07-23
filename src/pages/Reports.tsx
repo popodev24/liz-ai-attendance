@@ -61,37 +61,73 @@ export default function Reports() {
     setStatus({ kind: 'loading' });
 
     try {
+      // 1. Fetch sessions for the module (active or completed)
       const { data: sessions, error: sessionsError } = await supabase
         .from('sessions')
         .select('id')
-        .eq('session_name', selectedModule)
-        .eq('active', false);
+        .eq('session_name', selectedModule);
 
       if (sessionsError) throw new Error(sessionsError.message);
       if (!sessions || sessions.length === 0) {
-        throw new Error('No completed sessions found for this module.');
+        throw new Error('No sessions found for this module.');
       }
 
       const sessionIds = sessions.map((s) => s.id);
       const totalSessions = sessionIds.length;
 
-      const { data: students, error: studentsError } = await supabase
-        .from('people')
-        .select('id, full_name, student_number, role')
-        .eq('role', 'Student');
-
-      if (studentsError) throw new Error(studentsError.message);
-      if (!students || students.length === 0) {
-        throw new Error('No registered students found.');
-      }
-
+      // 2. Fetch all checkins for these sessions joined with 'people'
       const { data: checkins, error: checkinsError } = await supabase
         .from('checkins')
-        .select('person_id, session_id, status')
+        .select(`
+          person_id,
+          session_id,
+          status,
+          people (
+            id,
+            full_name,
+            student_number,
+            role
+          )
+        `)
         .in('session_id', sessionIds);
 
       if (checkinsError) throw new Error(checkinsError.message);
 
+      // 3. Fallback check: Fetch registered students in 'people' table ignoring casing
+      const { data: allPeople } = await supabase
+        .from('people')
+        .select('id, full_name, student_number, role');
+
+      const studentMap = new Map<string, { id: string; full_name: string; student_number: string }>();
+
+      // Populate from people table first (case-insensitive role check)
+      (allPeople ?? []).forEach((p) => {
+        const roleLower = (p.role || '').toLowerCase().trim();
+        if (roleLower === 'student' || roleLower === '' || !p.role) {
+          studentMap.set(p.id, {
+            id: p.id,
+            full_name: p.full_name || 'Registered Student',
+            student_number: p.student_number || 'N/A',
+          });
+        }
+      });
+
+      // Ensure every student who actually scanned in is included
+      (checkins ?? []).forEach((c: any) => {
+        if (c.people && !studentMap.has(c.person_id)) {
+          studentMap.set(c.person_id, {
+            id: c.people.id,
+            full_name: c.people.full_name || 'Student',
+            student_number: c.people.student_number || 'N/A',
+          });
+        }
+      });
+
+      if (studentMap.size === 0) {
+        throw new Error('No registered students found for this module.');
+      }
+
+      // 4. Calculate counts
       const presentCounts = new Map<string, number>();
       const checkinOnlyCounts = new Map<string, number>();
 
@@ -103,7 +139,7 @@ export default function Reports() {
         }
       });
 
-      const report: StudentAttendance[] = students.map((student) => {
+      const report: StudentAttendance[] = Array.from(studentMap.values()).map((student) => {
         const presentCount = presentCounts.get(student.id) ?? 0;
         const checkinOnlyCount = checkinOnlyCounts.get(student.id) ?? 0;
         const percentage = Math.round((presentCount / totalSessions) * 100);

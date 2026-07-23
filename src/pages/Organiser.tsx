@@ -28,6 +28,7 @@ import {
   HelpCircle,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import PilotAgreement from './PilotAgreement';
 
 // Explicit South African Standard Time (SAST, UTC+2) Formatter
 function formatTime(iso: string | null): string {
@@ -101,6 +102,7 @@ type TeacherProfile = {
   first_name: string;
   last_name: string;
   status: 'approved' | 'pending' | 'rejected';
+  agreed_to_terms?: boolean;
 };
 
 type ToastNotification = {
@@ -134,6 +136,7 @@ export default function Organiser() {
 
   // Active Lecturer State & Metrics
   const [authenticatedTeacher, setAuthenticatedTeacher] = useState<TeacherProfile | null>(null);
+  const [hasAgreedToTerms, setHasAgreedToTerms] = useState(false);
   const [assignedModules, setAssignedModules] = useState<string[]>([]);
   const [selectedModule, setSelectedModule] = useState('');
   const [totalLecturerSessions, setTotalLecturerSessions] = useState(0);
@@ -159,103 +162,103 @@ export default function Organiser() {
   }, [toast]);
 
   // 1. One-Time Teacher Registration Handler
- async function handleRegisterSubmit(e: React.FormEvent) {
-  e.preventDefault();
-  setAuthError('');
-  setLoading(true);
+  async function handleRegisterSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthError('');
+    setLoading(true);
 
-  const rawRegId = regPasswordRef.current?.value || '';
-  const cleanId = rawRegId.trim().toUpperCase().replace(/\s+/g, '');
+    const rawRegId = regPasswordRef.current?.value || '';
+    const cleanId = rawRegId.trim().toUpperCase().replace(/\s+/g, '');
 
-  if (cleanId.length > 8) {
-    setAuthError('Teacher ID must not exceed 8 characters.');
-    setLoading(false);
-    return;
-  }
-
-  try {
-    const isAutoApproved = cleanId.startsWith('BR');
-    const initialStatus = isAutoApproved ? 'approved' : 'pending';
-
-    const { data: newTeacherRow, error: tError } = await supabase
-      .from('teachers')
-      .insert([
-        {
-          teacher_id: cleanId,
-          first_name: regFirstName.trim(),
-          last_name: regLastName.trim(),
-          status: initialStatus,
-        },
-      ])
-      .select('approval_token')
-      .single();
-
-    if (tError) {
-      if (tError.code === '23505') {
-        setAuthError('This Teacher ID is already registered. Please proceed to Start Session.');
-      } else {
-        setAuthError(`Registration failed: ${tError.message}`);
-      }
+    if (cleanId.length > 8) {
+      setAuthError('Teacher ID must not exceed 8 characters.');
       setLoading(false);
       return;
     }
 
-    const modulesArray = regModulesStr
-      .split(',')
-      .map((m) => m.trim().toUpperCase())
-      .filter(Boolean);
+    try {
+      const isAutoApproved = cleanId.startsWith('BR');
+      const initialStatus = isAutoApproved ? 'approved' : 'pending';
 
-    if (modulesArray.length > 0) {
-      const moduleRows = modulesArray.map((mCode) => ({
-        teacher_id: cleanId,
-        module_code: mCode,
-      }));
-      await supabase.from('teacher_modules').insert(moduleRows);
-    }
+      const { data: newTeacherRow, error: tError } = await supabase
+        .from('teachers')
+        .insert([
+          {
+            teacher_id: cleanId,
+            first_name: regFirstName.trim(),
+            last_name: regLastName.trim(),
+            status: initialStatus,
+          },
+        ])
+        .select('approval_token')
+        .single();
 
-    // Trigger admin notification if status is pending
-    if (initialStatus === 'pending' && newTeacherRow?.approval_token) {
-      await fetch('/.netlify/functions/notify-admin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          first_name: regFirstName.trim(),
-          last_name: regLastName.trim(),
+      if (tError) {
+        if (tError.code === '23505') {
+          setAuthError('This Teacher ID is already registered. Please proceed to Start Session.');
+        } else {
+          setAuthError(`Registration failed: ${tError.message}`);
+        }
+        setLoading(false);
+        return;
+      }
+
+      const modulesArray = regModulesStr
+        .split(',')
+        .map((m) => m.trim().toUpperCase())
+        .filter(Boolean);
+
+      if (modulesArray.length > 0) {
+        const moduleRows = modulesArray.map((mCode) => ({
           teacher_id: cleanId,
-          approval_token: newTeacherRow.approval_token,
-        }),
-      });
-    }
+          module_code: mCode,
+        }));
+        await supabase.from('teacher_modules').insert(moduleRows);
+      }
 
-    if (isAutoApproved) {
-      setToast({
-        type: 'success',
-        title: 'Account Automatically Approved!',
-        message: 'Rosebank Braam ID recognized. You may now enter your passcode to start a session.',
-      });
-    } else {
-      setToast({
-        type: 'info',
-        title: 'Registration Submitted',
-        message: 'Your account is pending admin approval verification.',
-      });
-    }
+      // Trigger admin notification if status is pending
+      if (initialStatus === 'pending' && newTeacherRow?.approval_token) {
+        await fetch('/.netlify/functions/notify-admin', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            first_name: regFirstName.trim(),
+            last_name: regLastName.trim(),
+            teacher_id: cleanId,
+            approval_token: newTeacherRow.approval_token,
+          }),
+        });
+      }
 
-    setRegFirstName('');
-    setRegLastName('');
-    if (regPasswordRef.current) regPasswordRef.current.value = '';
-    setRegModulesStr('');
-    setPortalMode('login');
-    setTimeout(() => {
-      if (loginPasswordRef.current) loginPasswordRef.current.value = cleanId;
-    }, 50);
-  } catch (err) {
-    console.error('Registration error:', err);
-    setAuthError('An unexpected error occurred during registration.');
-  } finally {
-    setLoading(false);
+      if (isAutoApproved) {
+        setToast({
+          type: 'success',
+          title: 'Account Automatically Approved!',
+          message: 'Rosebank Braam ID recognized. You may now enter your passcode to start a session.',
+        });
+      } else {
+        setToast({
+          type: 'info',
+          title: 'Registration Submitted',
+          message: 'Your account is pending admin approval verification.',
+        });
+      }
+
+      setRegFirstName('');
+      setRegLastName('');
+      if (regPasswordRef.current) regPasswordRef.current.value = '';
+      setRegModulesStr('');
+      setPortalMode('login');
+      setTimeout(() => {
+        if (loginPasswordRef.current) loginPasswordRef.current.value = cleanId;
+      }, 50);
+    } catch (err) {
+      console.error('Registration error:', err);
+      setAuthError('An unexpected error occurred during registration.');
+    } finally {
+      setLoading(false);
+    }
   }
-}
 
   // 2. Authenticate Teacher ID & Load Session Metrics
   async function handleTeacherLookup(e: React.FormEvent) {
@@ -281,7 +284,7 @@ export default function Organiser() {
     try {
       const { data: tData, error: tError } = await supabase
         .from('teachers')
-        .select('teacher_id, first_name, last_name, status')
+        .select('teacher_id, first_name, last_name, status, agreed_to_terms')
         .eq('teacher_id', cleanId)
         .single();
 
@@ -328,6 +331,7 @@ export default function Organiser() {
       const mods = mData ? mData.map((m) => m.module_code) : [];
       
       setAuthenticatedTeacher(tData as TeacherProfile);
+      setHasAgreedToTerms(!!tData.agreed_to_terms);
       setAssignedModules(mods);
       if (mods.length > 0) setSelectedModule(mods[0]);
       
@@ -573,6 +577,7 @@ export default function Organiser() {
     setSessionStage('paused');
     setAttendees([]);
     setAuthenticatedTeacher(null);
+    setHasAgreedToTerms(false);
     if (loginPasswordRef.current) loginPasswordRef.current.value = '';
     setAuthError('');
     setPortalMode('choose');
@@ -869,7 +874,19 @@ export default function Organiser() {
   }
 
   // --------------------------------------------------------------------
-  // SCREEN B: AUTHENTICATED DASHBOARD & LIVE QR SESSION CONTROL
+  // SCREEN B: PILOT AGREEMENT CHECK
+  // --------------------------------------------------------------------
+  if (authenticatedTeacher && !hasAgreedToTerms) {
+    return (
+      <PilotAgreement
+        teacherId={authenticatedTeacher.teacher_id}
+        onAgreed={() => setHasAgreedToTerms(true)}
+      />
+    );
+  }
+
+  // --------------------------------------------------------------------
+  // SCREEN C: AUTHENTICATED DASHBOARD & LIVE QR SESSION CONTROL
   // --------------------------------------------------------------------
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col relative">
