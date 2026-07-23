@@ -696,7 +696,6 @@ export default function Organiser() {
                       type="text"
                       value={loginTeacherId}
                       onChange={(e) => setLoginTeacherId(e.target.value)}
-                      placeholder="e.g. BR123456"
                       className="w-full px-4 py-3 rounded-xl bg-[#060a12] border border-slate-800 text-white focus:outline-none focus:border-cyan-500 text-sm"
                       required
                     />
@@ -746,7 +745,6 @@ export default function Organiser() {
                       type="text"
                       value={schoolId}
                       onChange={(e) => setSchoolId(e.target.value)}
-                      placeholder="e.g. BR123456"
                       className="w-full px-4 py-3 rounded-xl bg-[#060a12] border border-slate-800 text-white focus:outline-none focus:border-cyan-500 text-sm"
                       required
                     />
