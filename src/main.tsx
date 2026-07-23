@@ -28,8 +28,8 @@ function LandingPage() {
       // 1. Check if ID already exists in the 'people' table
       const { data: existingPerson, error: checkError } = await supabase
         .from('people')
-        .select('student_id')
-        .eq('student_id', personId.trim())
+        .select('student_number')
+        .eq('student_number', personId.trim())
         .maybeSingle();
 
       if (checkError) throw checkError;
@@ -40,13 +40,13 @@ function LandingPage() {
         return;
       }
 
-      // 2. Insert name & surname into 'people' and ID into 'student_id'
+      // 2. Insert name & surname into 'people' and ID into 'student_number'
       const { error: insertError } = await supabase
         .from('people')
         .insert([
           {
             full_name: fullName.trim(),
-            student_id: personId.trim(),
+            student_number: personId.trim(),
             role: role,
           },
         ]);
