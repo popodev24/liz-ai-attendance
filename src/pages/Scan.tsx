@@ -28,6 +28,7 @@ type Phase =
   | { kind: 'ready'; person: Person; sessionName: string; scanType: ScanType }
   | { kind: 'submitting' }
   | { kind: 'checkin_success'; person: Person; time: string; sessionName: string }
+  | { kind: 'already_checked_in'; person: Person; sessionName: string }
   | { kind: 'checkout_success'; person: Person; time: string; sessionName: string }
   | { kind: 'already_present'; person: Person; sessionName: string }
   | { kind: 'error'; message: string };
@@ -134,6 +135,9 @@ export default function Scan() {
         .eq('person_id', loggedInStudent.id)
         .maybeSingle();
 
+      const { data: sessData } = await supabase.from('sessions').select('session_name').eq('id', activeSessionId).single();
+      const sName = sessData?.session_name ?? 'this session';
+
       if (scanType === 'checkin') {
         if (!existingCheckin) {
           const { error: insertError } = await supabase.from('checkins').insert({
@@ -144,16 +148,26 @@ export default function Scan() {
             checkin_method: 'qr',
           });
           if (insertError) throw insertError;
+          setPhase({ kind: 'checkin_success', person: loggedInStudent, time: nowIso, sessionName: sName });
+        } else if (existingCheckin.status === 'checked_in') {
+          setPhase({ kind: 'already_checked_in', person: loggedInStudent, sessionName: sName });
+        } else {
+          setPhase({ kind: 'already_present', person: loggedInStudent, sessionName: sName });
         }
-        
-        // Fetch session name for display
-        const { data: sessData } = await supabase.from('sessions').select('session_name').eq('id', activeSessionId).single();
-        const sName = sessData?.session_name ?? 'this session';
-
-        setPhase({ kind: 'checkin_success', person: loggedInStudent, time: nowIso, sessionName: sName });
       } else {
-        // Checkout
-        if (existingCheckin && existingCheckin.status === 'checked_in') {
+        // Checkout flow
+        if (!existingCheckin) {
+          const { error: insertError } = await supabase.from('checkins').insert({
+            session_id: activeSessionId,
+            person_id: loggedInStudent.id,
+            scanned_at: nowIso,
+            checked_out_at: nowIso,
+            status: 'present',
+            checkin_method: 'qr',
+          });
+          if (insertError) throw insertError;
+          setPhase({ kind: 'checkout_success', person: loggedInStudent, time: nowIso, sessionName: sName });
+        } else if (existingCheckin.status === 'checked_in') {
           const { error: updateError } = await supabase
             .from('checkins')
             .update({
@@ -164,23 +178,10 @@ export default function Scan() {
             .eq('id', existingCheckin.id);
 
           if (updateError) throw updateError;
-        } else if (!existingCheckin) {
-          // If they missed check-in but are checking out
-          const { error: insertError } = await supabase.from('checkins').insert({
-            session_id: activeSessionId,
-            person_id: loggedInStudent.id,
-            scanned_at: nowIso,
-            checked_out_at: nowIso,
-            status: 'present',
-            checkin_method: 'qr',
-          });
-          if (insertError) throw insertError;
+          setPhase({ kind: 'checkout_success', person: loggedInStudent, time: nowIso, sessionName: sName });
+        } else {
+          setPhase({ kind: 'already_present', person: loggedInStudent, sessionName: sName });
         }
-
-        const { data: sessData } = await supabase.from('sessions').select('session_name').eq('id', activeSessionId).single();
-        const sName = sessData?.session_name ?? 'this session';
-
-        setPhase({ kind: 'checkout_success', person: loggedInStudent, time: nowIso, sessionName: sName });
       }
     } catch (err: any) {
       console.error('QR submission error:', err);
@@ -263,8 +264,8 @@ export default function Scan() {
 
         {phase.kind === 'checkin_success' && (
           <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-8 text-center max-w-md mx-auto">
-            <div className="w-16 h-16 rounded-full bg-green-950 flex items-center justify-center mx-auto mb-4">
-              <CheckCircle2 className="w-10 h-10 text-green-400" />
+            <div className="w-16 h-16 rounded-full bg-blue-950 flex items-center justify-center mx-auto mb-4">
+              <CheckCircle2 className="w-10 h-10 text-blue-400" />
             </div>
             <h2 className="text-xl font-bold text-white mb-1">Check-In Recorded via QR!</h2>
             <p className="text-base text-zinc-300 mb-5">for {phase.sessionName}</p>
@@ -282,6 +283,23 @@ export default function Scan() {
               </div>
             </div>
 
+            <p className="text-xs text-amber-400 font-medium mb-6">
+              ⚠️ You are checked in, do not forget to check out to be marked present.
+            </p>
+
+            <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-zinc-400 hover:text-navy-400 transition">
+              <ArrowLeft className="w-4 h-4" /> Return to Dashboard
+            </Link>
+          </div>
+        )}
+
+        {phase.kind === 'already_checked_in' && (
+          <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-8 text-center max-w-md mx-auto">
+            <div className="w-14 h-14 rounded-full bg-amber-950 flex items-center justify-center mx-auto mb-4">
+              <AlertCircle className="w-8 h-8 text-amber-400" />
+            </div>
+            <h2 className="text-lg font-semibold text-white mb-2">Already Checked In</h2>
+            <p className="text-sm text-zinc-300 mb-6">You are already checked in.</p>
             <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-zinc-400 hover:text-navy-400 transition">
               <ArrowLeft className="w-4 h-4" /> Return to Dashboard
             </Link>
@@ -309,6 +327,23 @@ export default function Scan() {
               </div>
             </div>
 
+            <p className="text-xs text-green-400 font-medium mb-6">
+              You've checked out. You are now marked present.
+            </p>
+
+            <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-zinc-400 hover:text-navy-400 transition">
+              <ArrowLeft className="w-4 h-4" /> Return to Dashboard
+            </Link>
+          </div>
+        )}
+
+        {phase.kind === 'already_present' && (
+          <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-8 text-center max-w-md mx-auto">
+            <div className="w-14 h-14 rounded-full bg-green-950 flex items-center justify-center mx-auto mb-4">
+              <CheckCircle2 className="w-8 h-8 text-green-400" />
+            </div>
+            <h2 className="text-lg font-semibold text-white mb-2">Already Marked Present</h2>
+            <p className="text-sm text-zinc-300 mb-6">You're already marked present.</p>
             <Link to="/" className="inline-flex items-center gap-1.5 text-sm text-zinc-400 hover:text-navy-400 transition">
               <ArrowLeft className="w-4 h-4" /> Return to Dashboard
             </Link>
