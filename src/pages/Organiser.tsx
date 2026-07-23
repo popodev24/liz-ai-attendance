@@ -26,6 +26,8 @@ import {
   X,
   CheckCircle,
   HelpCircle,
+  Bluetooth,
+  Radio,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import PilotAgreement from './PilotAgreement';
@@ -90,6 +92,7 @@ type AttendeeRecord = {
   scanned_at: string;
   checked_out_at: string | null;
   status: 'checked_in' | 'present';
+  checkin_method?: 'qr' | 'bluetooth' | 'manual';
   people: {
     full_name: string;
     student_number: string;
@@ -145,6 +148,9 @@ export default function Organiser() {
   // Session & Stage State
   const [currentSession, setCurrentSession] = useState<Session | null>(null);
   const [sessionStage, setSessionStage] = useState<SessionStage>('paused');
+
+  // Lecturer Bluetooth Beacon State
+  const [isBtBroadcasting, setIsBtBroadcasting] = useState(false);
   
   // Realtime Attendee Data
   const [attendees, setAttendees] = useState<AttendeeRecord[]>([]);
@@ -160,6 +166,15 @@ export default function Organiser() {
       return () => clearTimeout(timer);
     }
   }, [toast]);
+
+  // Bluetooth Beacon Toggle Handler
+  function toggleBluetoothBeacon() {
+    if (!('bluetooth' in (navigator as any))) {
+      alert('Web Bluetooth is not supported on this browser or device.');
+      return;
+    }
+    setIsBtBroadcasting(!isBtBroadcasting);
+  }
 
   // 1. One-Time Teacher Registration Handler
   async function handleRegisterSubmit(e: React.FormEvent) {
@@ -361,6 +376,7 @@ export default function Organiser() {
           scanned_at,
           checked_out_at,
           status,
+          checkin_method,
           people (
             full_name,
             student_number,
@@ -382,6 +398,7 @@ export default function Organiser() {
           scanned_at,
           checked_out_at,
           status,
+          checkin_method,
           people (
             full_name,
             student_number,
@@ -1078,6 +1095,45 @@ export default function Organiser() {
                 )}
               </div>
 
+              {/* LECTURER BLUETOOTH BEACON CONTROL */}
+              {currentSession.active && (
+                <div className="bg-slate-900 rounded-2xl p-5 border border-slate-800 shadow-xl">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                      <div className={`p-3 rounded-xl transition ${isBtBroadcasting ? 'bg-blue-600 text-white animate-pulse' : 'bg-slate-800 text-slate-400'}`}>
+                        {isBtBroadcasting ? <Radio className="w-5 h-5" /> : <Bluetooth className="w-5 h-5" />}
+                      </div>
+                      <div>
+                        <h4 className="font-semibold text-sm text-white">Bluetooth Proximity Check-in</h4>
+                        <p className="text-xs text-slate-400">
+                          {isBtBroadcasting 
+                            ? 'Beacon Active — Nearby students can connect directly' 
+                            : 'Enable Bluetooth so students nearby can check in via proximity'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      onClick={toggleBluetoothBeacon}
+                      className={`px-3.5 py-2 rounded-xl font-semibold text-xs transition ${
+                        isBtBroadcasting 
+                          ? 'bg-red-950/80 text-red-300 hover:bg-red-900 border border-red-800' 
+                          : 'bg-blue-600 text-white hover:bg-blue-500 shadow-lg shadow-blue-600/30'
+                      }`}
+                    >
+                      {isBtBroadcasting ? 'Stop Beacon' : 'Enable Bluetooth'}
+                    </button>
+                  </div>
+
+                  {isBtBroadcasting && (
+                    <div className="mt-3 pt-3 border-t border-slate-800/80 flex items-center gap-2 text-xs text-amber-300 bg-amber-500/10 p-2.5 rounded-lg">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>Ensure Bluetooth is turned ON in your device settings.</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div className="bg-slate-900 rounded-2xl p-6 border border-slate-800 shadow-xl">
                 <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-4">
                   Session Controls
@@ -1257,9 +1313,16 @@ export default function Organiser() {
                         className="bg-slate-800/60 hover:bg-slate-800 border border-slate-700/60 rounded-xl p-3.5 flex items-center justify-between transition"
                       >
                         <div>
-                          <p className="text-sm font-semibold text-white">
-                            {record.people?.full_name || 'Registered Student'}
-                          </p>
+                          <div className="flex items-center gap-1.5">
+                            <p className="text-sm font-semibold text-white">
+                              {record.people?.full_name || 'Registered Student'}
+                            </p>
+                            {record.checkin_method === 'bluetooth' && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium bg-blue-950 text-blue-400 border border-blue-800/80">
+                                <Bluetooth className="w-2.5 h-2.5" /> BLE
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xs font-mono text-slate-400 mt-0.5">
                             ID: {record.people?.student_number || 'N/A'}
                           </p>
