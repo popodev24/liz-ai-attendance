@@ -224,8 +224,7 @@ export default function Organiser() {
       const firstName = nameParts[0] || '';
       const lastName = nameParts.slice(1).join(' ') || '';
 
-      const isAutoApproved = /^BR[A-Z0-9]{6}$/.test(cleanId);
-      const approvalStatus = cleanId.startsWith('BR') && isAutoApproved ? 'approved' : 'pending';
+      const approvalStatus = cleanId.startsWith('BR') ? 'approved' : 'pending';
 
       const { error: teacherError } = await supabase.from('teachers').upsert([
         {
@@ -247,7 +246,6 @@ export default function Organiser() {
         await supabase.from('teacher_modules').upsert(moduleRows);
       }
 
-      // Trigger the secure Supabase Edge Function for email notification
       try {
         const { error: fnError } = await supabase.functions.invoke('send-teacher-notification', {
           body: {
