@@ -143,7 +143,7 @@ export default function Scan() {
     }
   };
 
-  // Step 2b: Bluetooth Pairing & Verification for App Check-Ins
+  // Step 2b: Bluetooth Pairing & Verification for App Check-Ins (Filtered to Teacher's Laptop)
   const handleBluetoothPairing = async (person: Person) => {
     setPhase({ kind: 'loading_bluetooth', person, scanType });
 
@@ -151,47 +151,36 @@ export default function Scan() {
       if (!(navigator as any).bluetooth) {
         setPhase({ 
           kind: 'error', 
-          message: 'Web Bluetooth is not supported in this browser. Please use Chrome or Edge, or scan the QR code directly.' 
+          message: 'Web Bluetooth is not supported in this browser. Please use Chrome or Edge.' 
         });
         return;
       }
 
-      // Request Bluetooth device selection
-      const device = await (navigator as any).bluetooth.requestDevice({
-        acceptAllDevices: true,
+      // Filter specifically for the teacher's laptop name prefix (e.g., "TeacherPC")
+      // This hides random student phones/earphones and prevents "Unknown" devices on Android.
+      await (navigator as any).bluetooth.requestDevice({
+        filters: [{ namePrefix: 'TeacherPC' }],
       });
 
-      const deviceName = device.name ?? '';
-      
-      // Verify teacher's bluetooth contains 'lizai' (case-insensitive)
-      if (deviceName.toLowerCase().includes('lizai') || deviceName.toLowerCase().includes('liz')) {
-        // Find active session
-        const { data: activeSession } = await supabase
-          .from('sessions')
-          .select('id, session_name')
-          .eq('active', true)
-          .order('started_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
+      // Find active session
+      const { data: activeSession } = await supabase
+        .from('sessions')
+        .select('id, session_name')
+        .eq('active', true)
+        .order('started_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
 
-        if (!activeSession) {
-          setPhase({ kind: 'inactive' });
-          return;
-        }
-
-        setActiveSessionId(activeSession.id);
-        const sName = activeSession.session_name ?? 'this session';
-        setSessionName(sName);
-
-        await evaluateSessionAndStatus(person, activeSession.id, sName);
-      } else {
-        setPhase({
-          kind: 'bluetooth_error',
-          person,
-          scanType,
-          message: `Selected device "${deviceName || 'Unknown'}" is not a valid teacher beacon. Please select the teacher's Bluetooth device that has lizai in it.`,
-        });
+      if (!activeSession) {
+        setPhase({ kind: 'inactive' });
+        return;
       }
+
+      setActiveSessionId(activeSession.id);
+      const sName = activeSession.session_name ?? 'this session';
+      setSessionName(sName);
+
+      await evaluateSessionAndStatus(person, activeSession.id, sName);
     } catch (err: any) {
       console.error('Bluetooth pairing error:', err);
       if (err.name === 'NotFoundError') {
@@ -382,21 +371,21 @@ export default function Scan() {
             <div className="w-12 h-12 rounded-xl bg-blue-500/10 text-blue-400 flex items-center justify-center mx-auto mb-3">
               <Bluetooth className="w-6 h-6 animate-pulse" />
             </div>
-            <h2 className="text-xl font-bold text-white mb-1">Bluetooth Teacher Pairing</h2>
+            <h2 className="text-xl font-bold text-white mb-1">Teacher's Bluetooth Pairing</h2>
             <p className="text-sm text-zinc-400 mb-6">
               Student: <strong className="text-zinc-200">{phase.person.full_name}</strong> ({phase.person.student_number})
             </p>
 
             <div className="p-4 bg-zinc-800/50 rounded-xl border border-zinc-700/60 mb-6 space-y-4 text-left">
               <p className="text-xs text-zinc-300">
-                App sign-ins require pairing with the teacher's Bluetooth beacon. Click below to scan and select the teacher's device containing <strong>lizai</strong>.
+                App sign-ins require connecting to the teacher's laptop (<strong>TeacherPC</strong>). Click below to select it from the list.
               </p>
               <button
                 onClick={() => handleBluetoothPairing(phase.person)}
                 className="w-full py-4 px-6 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold flex items-center justify-center gap-2 shadow-lg shadow-blue-600/30 transition text-sm"
               >
                 <Bluetooth className="w-5 h-5" />
-                <span>Scan & Select Teacher's Bluetooth (lizai)</span>
+                <span>Connect to Teacher's Laptop</span>
               </button>
             </div>
 
@@ -409,8 +398,8 @@ export default function Scan() {
         {phase.kind === 'loading_bluetooth' && (
           <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-8 flex flex-col items-center max-w-md mx-auto text-center">
             <Loader2 className="w-8 h-8 animate-spin text-blue-400 mb-3" />
-            <h2 className="text-lg font-semibold text-white mb-1">Scanning Bluetooth Devices...</h2>
-            <p className="text-sm text-zinc-400">Please select the teacher's Bluetooth device in the browser prompt.</p>
+            <h2 className="text-lg font-semibold text-white mb-1">Searching for Teacher's Laptop...</h2>
+            <p className="text-sm text-zinc-400">Please select the teacher's laptop in the browser prompt.</p>
           </div>
         )}
 
@@ -419,7 +408,7 @@ export default function Scan() {
             <div className="w-12 h-12 rounded-xl bg-red-500/10 text-red-400 flex items-center justify-center mx-auto mb-3">
               <AlertCircle className="w-6 h-6" />
             </div>
-            <h2 className="text-lg font-semibold text-white mb-2">Invalid Bluetooth Device</h2>
+            <h2 className="text-lg font-semibold text-white mb-2">Connection Failed</h2>
             <p className="text-sm text-zinc-400 mb-6">{phase.message}</p>
             
             <button
@@ -427,7 +416,7 @@ export default function Scan() {
               className="w-full py-3.5 px-6 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold flex items-center justify-center gap-2 shadow-lg shadow-blue-600/30 transition text-sm mb-4"
             >
               <Bluetooth className="w-5 h-5" />
-              <span>Try Scanning Again</span>
+              <span>Try Connecting Again</span>
             </button>
 
             <Link to="/" className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-navy-400 transition">
