@@ -11,7 +11,6 @@ import {
   XCircle,
   QrCode,
   Search,
-  Bluetooth,
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 
@@ -27,10 +26,7 @@ type ScanType = 'checkin' | 'checkout';
 type Phase =
   | { kind: 'loading' }
   | { kind: 'inactive' }
-  | { kind: 'enter_student'; scanType: ScanType; isQrScan: boolean }
-  | { kind: 'bluetooth_scan'; person: Person; scanType: ScanType }
-  | { kind: 'loading_bluetooth'; person: Person; scanType: ScanType }
-  | { kind: 'bluetooth_error'; person: Person; scanType: ScanType; message: string }
+  | { kind: 'enter_student'; scanType: ScanType }
   | { kind: 'ready_checkin'; person: Person; sessionName: string }
   | { kind: 'ready_checkout'; person: Person; sessionName: string }
   | { kind: 'submitting' }
@@ -56,7 +52,6 @@ export default function Scan() {
   const rawSessionId = params.get('session');
   const typeParam = params.get('type');
   const scanType: ScanType = typeParam === 'checkout' ? 'checkout' : 'checkin';
-  const isQrScan = Boolean(rawSessionId);
 
   const [activeSessionId, setActiveSessionId] = useState<string | null>(rawSessionId);
   const [sessionName, setSessionName] = useState<string>('this session');
@@ -66,32 +61,40 @@ export default function Scan() {
   const initialStudent: Person | null = loggedInStudentStr ? JSON.parse(loggedInStudentStr) : null;
   const [studentInput, setStudentInput] = useState<string>(initialStudent?.student_number ?? '');
 
-  // Step 1: Validate session if QR scan, otherwise prepare for student entry
+  // Step 1: Validate session and check if student is already remembered
   useEffect(() => {
     let cancelled = false;
 
     async function initializeScan() {
       try {
-        if (isQrScan && rawSessionId) {
-          const { data: session } = await supabase
-            .from('sessions')
-            .select('session_name, active')
-            .eq('id', rawSessionId)
-            .single();
-
-          if (cancelled) return;
-
-          if (session) {
-            setSessionName(session.session_name ?? 'this session');
-            setActiveSessionId(rawSessionId);
-          } else {
-            setPhase({ kind: 'inactive' });
-            return;
-          }
+        if (!rawSessionId) {
+          setPhase({ kind: 'inactive' });
+          return;
         }
 
+        const { data: session } = await supabase
+          .from('sessions')
+          .select('session_name, active')
+          .eq('id', rawSessionId)
+          .single();
+
         if (cancelled) return;
-        setPhase({ kind: 'enter_student', scanType, isQrScan });
+
+        if (!session) {
+          setPhase({ kind: 'inactive' });
+          return;
+        }
+
+        const sName = session.session_name ?? 'this session';
+        setSessionName(sName);
+        setActiveSessionId(rawSessionId);
+
+        // If student is already saved in localStorage, skip input form and check in/out immediately
+        if (initialStudent) {
+          await evaluateSessionAndStatus(initialStudent, rawSessionId, sName);
+        } else {
+          setPhase({ kind: 'enter_student', scanType });
+        }
       } catch (err) {
         console.error('Initialization error:', err);
         if (!cancelled) {
@@ -104,12 +107,12 @@ export default function Scan() {
     return () => {
       cancelled = true;
     };
-  }, [rawSessionId, scanType, isQrScan]);
+  }, [rawSessionId, scanType]);
 
-  // Step 2: Handle Student Number entry & lookup
+  // Step 2: Handle Student Number entry & lookup (only required on first use)
   const handleLookupStudent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!studentInput.trim()) return;
+    if (!studentInput.trim() || !activeSessionId) return;
 
     setPhase({ kind: 'loading' });
 
@@ -127,68 +130,13 @@ export default function Scan() {
         return;
       }
 
-      // Save student to local storage for convenience
+      // Save student to local storage so they never have to type it again
       localStorage.setItem('liz_student', JSON.stringify(person));
 
-      if (isQrScan && activeSessionId) {
-        // Proceed directly with QR check/confirmation
-        await evaluateSessionAndStatus(person, activeSessionId, sessionName);
-      } else {
-        // App check-in without QR scan requires Bluetooth verification
-        setPhase({ kind: 'bluetooth_scan', person, scanType });
-      }
+      await evaluateSessionAndStatus(person, activeSessionId, sessionName);
     } catch (err: any) {
       console.error('Student lookup error:', err);
       setPhase({ kind: 'error', message: err.message || 'Failed to lookup student.' });
-    }
-  };
-
-  // Step 2b: Bluetooth Pairing & Verification for App Check-Ins (Filtered to Teacher's Laptop)
-  const handleBluetoothPairing = async (person: Person) => {
-    setPhase({ kind: 'loading_bluetooth', person, scanType });
-
-    try {
-      if (!(navigator as any).bluetooth) {
-        setPhase({ 
-          kind: 'error', 
-          message: 'Web Bluetooth is not supported in this browser. Please use Chrome or Edge.' 
-        });
-        return;
-      }
-
-      // Filter specifically for the teacher's laptop name prefix (e.g., "TeacherPC")
-      // This hides random student phones/earphones and prevents "Unknown" devices on Android.
-      await (navigator as any).bluetooth.requestDevice({
-        filters: [{ namePrefix: 'TeacherPC' }],
-      });
-
-      // Find active session
-      const { data: activeSession } = await supabase
-        .from('sessions')
-        .select('id, session_name')
-        .eq('active', true)
-        .order('started_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (!activeSession) {
-        setPhase({ kind: 'inactive' });
-        return;
-      }
-
-      setActiveSessionId(activeSession.id);
-      const sName = activeSession.session_name ?? 'this session';
-      setSessionName(sName);
-
-      await evaluateSessionAndStatus(person, activeSession.id, sName);
-    } catch (err: any) {
-      console.error('Bluetooth pairing error:', err);
-      if (err.name === 'NotFoundError') {
-        // User cancelled browser bluetooth picker
-        setPhase({ kind: 'bluetooth_scan', person, scanType });
-      } else {
-        setPhase({ kind: 'error', message: err.message || 'Bluetooth connection failed.' });
-      }
     }
   };
 
@@ -245,7 +193,7 @@ export default function Scan() {
             person_id: person.id,
             scanned_at: nowIso,
             status: 'checked_in',
-            checkin_method: isQrScan ? 'qr' : 'bluetooth',
+            checkin_method: 'qr',
           });
           if (insertError) throw insertError;
         } else if (existingCheckin.status === 'checked_in') {
@@ -272,7 +220,7 @@ export default function Scan() {
           .update({
             checked_out_at: nowIso,
             status: 'present',
-            checkin_method: isQrScan ? 'qr' : 'bluetooth',
+            checkin_method: 'qr',
           })
           .eq('id', existingCheckin.id);
         if (updateError) throw updateError;
@@ -321,19 +269,19 @@ export default function Scan() {
         {phase.kind === 'enter_student' && (
           <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-6 sm:p-8 max-w-md mx-auto">
             <div className="w-12 h-12 rounded-xl bg-green-500/10 text-green-400 flex items-center justify-center mx-auto mb-3">
-              {phase.isQrScan ? <QrCode className="w-6 h-6" /> : <Bluetooth className="w-6 h-6" />}
+              <QrCode className="w-6 h-6" />
             </div>
             <h2 className="text-xl font-bold text-white text-center mb-1">
-              {phase.scanType === 'checkin' ? 'Check-In' : 'Check-Out'} ({phase.isQrScan ? 'QR Code' : 'Bluetooth Student'})
+              {phase.scanType === 'checkin' ? 'Check-In' : 'Check-Out'}
             </h2>
             <p className="text-sm text-zinc-400 text-center mb-6">
-              {phase.isQrScan ? `Session: ${sessionName}` : 'Enter your credentials to begin verification'}
+              Session: <strong className="text-zinc-200">{sessionName}</strong>
             </p>
 
             <form onSubmit={handleLookupStudent} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-zinc-300 mb-1.5">
-                  Enter your Student or ID Number
+                  Enter your Student or ID Number (Required once)
                 </label>
                 <div className="relative">
                   <span className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-zinc-500">
@@ -363,65 +311,6 @@ export default function Scan() {
                 <ArrowLeft className="w-3.5 h-3.5" /> Back to Dashboard
               </Link>
             </div>
-          </div>
-        )}
-
-        {phase.kind === 'bluetooth_scan' && (
-          <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-6 sm:p-8 max-w-md mx-auto text-center">
-            <div className="w-12 h-12 rounded-xl bg-blue-500/10 text-blue-400 flex items-center justify-center mx-auto mb-3">
-              <Bluetooth className="w-6 h-6 animate-pulse" />
-            </div>
-            <h2 className="text-xl font-bold text-white mb-1">Teacher's Bluetooth Pairing</h2>
-            <p className="text-sm text-zinc-400 mb-6">
-              Student: <strong className="text-zinc-200">{phase.person.full_name}</strong> ({phase.person.student_number})
-            </p>
-
-            <div className="p-4 bg-zinc-800/50 rounded-xl border border-zinc-700/60 mb-6 space-y-4 text-left">
-              <p className="text-xs text-zinc-300">
-                App sign-ins require connecting to the teacher's laptop (<strong>TeacherPC</strong>). Click below to select it from the list.
-              </p>
-              <button
-                onClick={() => handleBluetoothPairing(phase.person)}
-                className="w-full py-4 px-6 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold flex items-center justify-center gap-2 shadow-lg shadow-blue-600/30 transition text-sm"
-              >
-                <Bluetooth className="w-5 h-5" />
-                <span>Connect to Teacher's Laptop</span>
-              </button>
-            </div>
-
-            <Link to="/" className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-navy-400 transition">
-              <ArrowLeft className="w-3.5 h-3.5" /> Cancel / Back to Dashboard
-            </Link>
-          </div>
-        )}
-
-        {phase.kind === 'loading_bluetooth' && (
-          <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-8 flex flex-col items-center max-w-md mx-auto text-center">
-            <Loader2 className="w-8 h-8 animate-spin text-blue-400 mb-3" />
-            <h2 className="text-lg font-semibold text-white mb-1">Searching for Teacher's Laptop...</h2>
-            <p className="text-sm text-zinc-400">Please select the teacher's laptop in the browser prompt.</p>
-          </div>
-        )}
-
-        {phase.kind === 'bluetooth_error' && (
-          <div className="bg-zinc-900 rounded-2xl shadow-xl border border-zinc-800 p-6 sm:p-8 max-w-md mx-auto text-center">
-            <div className="w-12 h-12 rounded-xl bg-red-500/10 text-red-400 flex items-center justify-center mx-auto mb-3">
-              <AlertCircle className="w-6 h-6" />
-            </div>
-            <h2 className="text-lg font-semibold text-white mb-2">Connection Failed</h2>
-            <p className="text-sm text-zinc-400 mb-6">{phase.message}</p>
-            
-            <button
-              onClick={() => handleBluetoothPairing(phase.person)}
-              className="w-full py-3.5 px-6 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold flex items-center justify-center gap-2 shadow-lg shadow-blue-600/30 transition text-sm mb-4"
-            >
-              <Bluetooth className="w-5 h-5" />
-              <span>Try Connecting Again</span>
-            </button>
-
-            <Link to="/" className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-navy-400 transition">
-              <ArrowLeft className="w-3.5 h-3.5" /> Back to Dashboard
-            </Link>
           </div>
         )}
 
