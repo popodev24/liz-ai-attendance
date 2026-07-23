@@ -56,7 +56,7 @@ export default function Scan() {
   const loggedInStudentStr = localStorage.getItem('liz_student');
   const loggedInStudent: Person | null = loggedInStudentStr ? JSON.parse(loggedInStudentStr) : null;
 
-  // Validate session and student on mount
+  // Validate session, student, and existing check-in status on mount
   useEffect(() => {
     let cancelled = false;
 
@@ -106,6 +106,35 @@ export default function Scan() {
         }
 
         if (cancelled) return;
+
+        // Check existing checkin status immediately on load so we never wrongly show the confirm screen
+        const { data: existingCheckin } = await supabase
+          .from('checkins')
+          .select('id, status')
+          .eq('session_id', currentSessionId)
+          .eq('person_id', loggedInStudent.id)
+          .maybeSingle();
+
+        if (cancelled) return;
+
+        if (scanType === 'checkin') {
+          if (existingCheckin) {
+            if (existingCheckin.status === 'checked_in') {
+              setPhase({ kind: 'already_checked_in', person: loggedInStudent, sessionName });
+              return;
+            } else if (existingCheckin.status === 'present') {
+              setPhase({ kind: 'already_present', person: loggedInStudent, sessionName });
+              return;
+            }
+          }
+        } else {
+          // checkout scan
+          if (existingCheckin && existingCheckin.status === 'present') {
+            setPhase({ kind: 'already_present', person: loggedInStudent, sessionName });
+            return;
+          }
+        }
+
         setPhase({ kind: 'ready', person: loggedInStudent, sessionName, scanType });
       } catch (err) {
         console.error('QR validation error:', err);
