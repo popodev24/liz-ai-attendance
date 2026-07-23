@@ -61,7 +61,7 @@ export default function Reports() {
     setStatus({ kind: 'loading' });
 
     try {
-      // 1. Fetch sessions for the module (active or completed)
+      // 1. Fetch sessions for the module
       const { data: sessions, error: sessionsError } = await supabase
         .from('sessions')
         .select('id')
@@ -85,7 +85,7 @@ export default function Reports() {
           people (
             id,
             full_name,
-            student_number,
+            student_id,
             role
           )
         `)
@@ -93,32 +93,30 @@ export default function Reports() {
 
       if (checkinsError) throw new Error(checkinsError.message);
 
-      // 3. Fallback check: Fetch registered students in 'people' table ignoring casing
+      // 3. Fetch registered students from 'people' table
       const { data: allPeople } = await supabase
         .from('people')
-        .select('id, full_name, student_number, role');
+        .select('id, full_name, student_id, role');
 
       const studentMap = new Map<string, { id: string; full_name: string; student_number: string }>();
 
-      // Populate from people table first (case-insensitive role check)
       (allPeople ?? []).forEach((p) => {
         const roleLower = (p.role || '').toLowerCase().trim();
         if (roleLower === 'student' || roleLower === '' || !p.role) {
           studentMap.set(p.id, {
             id: p.id,
             full_name: p.full_name || 'Registered Student',
-            student_number: p.student_number || 'N/A',
+            student_number: p.student_id || 'N/A',
           });
         }
       });
 
-      // Ensure every student who actually scanned in is included
       (checkins ?? []).forEach((c: any) => {
         if (c.people && !studentMap.has(c.person_id)) {
           studentMap.set(c.person_id, {
             id: c.people.id,
             full_name: c.people.full_name || 'Student',
-            student_number: c.people.student_number || 'N/A',
+            student_number: c.people.student_id || 'N/A',
           });
         }
       });
@@ -127,7 +125,7 @@ export default function Reports() {
         throw new Error('No registered students found for this module.');
       }
 
-      // 4. Calculate counts
+      // 4. Calculate attendance counts
       const presentCounts = new Map<string, number>();
       const checkinOnlyCounts = new Map<string, number>();
 
@@ -174,7 +172,7 @@ export default function Reports() {
     sheet.columns = [
       { header: 'Rank', key: 'rank', width: 8 },
       { header: 'Full Name', key: 'full_name', width: 28 },
-      { header: 'Student Number', key: 'student_number', width: 20 },
+      { header: 'Student ID', key: 'student_number', width: 20 },
       { header: 'Full Attendance (Checked Out)', key: 'presentCount', width: 28 },
       { header: 'Incomplete (Check-In Only)', key: 'checkinOnlyCount', width: 26 },
       { header: 'Total Sessions', key: 'totalSessions', width: 16 },
@@ -225,32 +223,32 @@ export default function Reports() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center px-4 py-10">
+    <div className="min-h-screen bg-zinc-950 flex flex-col items-center justify-center px-4 py-10 text-white">
       <div className="w-full max-w-md">
         <div className="flex flex-col items-center mb-8">
-          <div className="w-14 h-14 rounded-2xl bg-navy-700 flex items-center justify-center shadow-lg shadow-navy-900/20 mb-4">
+          <div className="w-14 h-14 rounded-2xl bg-blue-600 flex items-center justify-center shadow-lg shadow-blue-600/20 mb-4">
             <GraduationCap className="w-7 h-7 text-white" strokeWidth={2} />
           </div>
-          <h1 className="text-2xl font-bold text-navy-900 tracking-tight">Liz AI</h1>
-          <p className="text-sm text-slate-500 mt-1">Attendance Reports</p>
+          <h1 className="text-2xl font-extrabold tracking-tight text-white">Liz AI</h1>
+          <p className="text-xs text-zinc-400 mt-1">Attendance Reports Portal</p>
         </div>
 
-        <div className="bg-white rounded-2xl shadow-xl shadow-slate-200/60 border border-slate-100 p-6 sm:p-8">
-          <h2 className="text-lg font-semibold text-navy-900 mb-1 flex items-center gap-2">
-            <BarChart3 className="w-5 h-5" />
+        <div className="bg-zinc-900 rounded-2xl border border-zinc-800 p-6 sm:p-8 shadow-2xl">
+          <h2 className="text-lg font-bold text-white mb-1 flex items-center gap-2">
+            <BarChart3 className="w-5 h-5 text-blue-500" />
             Generate Attendance Report
           </h2>
-          <p className="text-sm text-slate-500 mb-6">
-            Select a module to download a full Excel attendance percentage report.
+          <p className="text-xs text-zinc-400 mb-6">
+            Select a module to download a full Excel attendance report.
           </p>
 
           <div className="space-y-5">
             <div>
-              <label htmlFor="moduleSelect" className="block text-sm font-medium text-navy-900 mb-1.5">
+              <label htmlFor="moduleSelect" className="block text-xs font-semibold text-zinc-300 uppercase tracking-wider mb-1.5">
                 Module / Session Name
               </label>
               {loadingModules ? (
-                <div className="flex items-center gap-2 text-sm text-slate-500 py-2.5">
+                <div className="flex items-center gap-2 text-xs text-zinc-400 py-2.5">
                   <Loader2 className="w-4 h-4 animate-spin" />
                   Loading modules...
                 </div>
@@ -262,7 +260,7 @@ export default function Reports() {
                     setSelectedModule(e.target.value);
                     if (status.kind !== 'idle') setStatus({ kind: 'idle' });
                   }}
-                  className="w-full px-3 py-2.5 rounded-lg border border-slate-200 bg-slate-50 text-navy-900 focus:outline-none focus:ring-2 focus:ring-navy-500 focus:border-navy-500 transition"
+                  className="w-full px-4 py-3 rounded-xl bg-zinc-950 border border-zinc-800 text-white text-sm focus:outline-none focus:border-blue-500 transition"
                 >
                   <option value="" disabled>
                     Select a module
@@ -279,7 +277,7 @@ export default function Reports() {
             <button
               onClick={handleGenerateReport}
               disabled={!selectedModule || status.kind === 'loading'}
-              className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg bg-navy-700 text-white font-medium hover:bg-navy-800 focus:outline-none focus:ring-2 focus:ring-navy-500 focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed transition active:scale-[0.99]"
+              className="w-full flex items-center justify-center gap-2 py-3.5 rounded-xl bg-blue-600 text-white font-bold hover:bg-blue-500 transition disabled:opacity-50 text-sm shadow-lg shadow-blue-600/20"
             >
               {status.kind === 'loading' ? (
                 <>
@@ -295,21 +293,23 @@ export default function Reports() {
             </button>
 
             {status.kind === 'error' && (
-              <div className="flex items-start gap-2 p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-sm">
-                <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+              <div className="flex items-start gap-2 p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{status.message}</span>
               </div>
             )}
           </div>
         </div>
 
-        <Link
-          to="/organiser"
-          className="mt-5 inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-navy-700 transition"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          Back to Organiser
-        </Link>
+        <div className="mt-6 text-center">
+          <Link
+            to="/organiser"
+            className="inline-flex items-center gap-1.5 text-xs text-zinc-400 hover:text-white transition"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Back to Organiser
+          </Link>
+        </div>
       </div>
     </div>
   );

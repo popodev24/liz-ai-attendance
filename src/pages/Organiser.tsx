@@ -1,284 +1,575 @@
-import { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   GraduationCap,
-  QrCode,
   Play,
   Square,
-  Plus,
+  Pause,
   LogOut,
-  Users,
-  CheckCircle2,
-  Clock,
-  AlertCircle,
-  Loader2,
-  BookOpen,
-  FileSpreadsheet,
-  Link2,
+  LogIn,
+  UserPlus,
+  Home as HomeIcon,
+  RefreshCw,
   Copy,
   Check,
+  Users,
+  Clock,
+  CheckCircle,
+  ExternalLink,
+  ShieldCheck,
+  Download,
+  History,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import * as XLSX from 'xlsx';
 import { supabase } from '../lib/supabase';
 
-type Module = {
-  id: string;
-  code: string;
-  name: string;
-};
-
-type Session = {
-  id: string;
-  module_id: string;
-  session_name: string;
-  active: boolean;
-  created_at: string;
-};
+type SessionMode = 'checkin' | 'paused' | 'checkout' | 'ended';
 
 type LiveCheckin = {
   id: string;
   person_id: string;
   scanned_at: string;
   checked_out_at?: string;
-  status: 'checked_in' | 'present' | 'absent';
-  checkin_method: string;
+  status: string;
+  checkin_method?: string;
   people: {
     full_name: string;
     student_number: string;
   } | null;
 };
 
+type PastSession = {
+  id: string;
+  session_name: string;
+  module_code: string;
+  started_at: string;
+  ended_at?: string;
+  active: boolean;
+};
+
+type TeacherProfile = {
+  teacher_id: string;
+  first_name: string;
+  last_name: string;
+  status: string;
+};
+
+const generateUUID = (): string => {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+};
+
 export default function Organiser() {
-  // Auth state
-  const [lecturerEmail, setLecturerEmail] = useState<string | null>(
-    localStorage.getItem('liz_lecturer_email')
-  );
-  const [emailInput, setEmailInput] = useState('');
-  const [passwordInput, setPasswordInput] = useState('');
+  const navigate = useNavigate();
+
+  // Auth State
+  const [currentTeacher, setCurrentTeacher] = useState<TeacherProfile | null>(null);
+  const [loginTeacherId, setLoginTeacherId] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [activeTab, setActiveTab] = useState<'login' | 'register'>('login');
 
-  // App data state
-  const [modules, setModules] = useState<Module[]>([]);
-  const [selectedModuleId, setSelectedModuleId] = useState<string>('');
-  const [newModuleCode, setNewModuleCode] = useState('');
-  const [newModuleName, setNewModuleName] = useState('');
-  
-  const [activeSession, setActiveSession] = useState<Session | null>(null);
-  const [sessionNameInput, setSessionNameInput] = useState('');
+  // Policy Modal
+  const [showPolicyModal, setShowPolicyModal] = useState(false);
+  const [pendingTeacher, setPendingTeacher] = useState<TeacherProfile | null>(null);
+
+  // Registration Form State
+  const [fullName, setFullName] = useState('');
+  const [schoolId, setSchoolId] = useState('');
+  const [modulesInput, setModulesInput] = useState('');
+  const [regStatus, setRegStatus] = useState<{ text: string; type: 'success' | 'warning' | 'error' } | null>(null);
+  const [regLoading, setRegLoading] = useState(false);
+
+  // Session & Dynamic QR State
+  const [selectedModule, setSelectedModule] = useState('');
+  const [availableModules, setAvailableModules] = useState<string[]>([]);
+  const [sessionMode, setSessionMode] = useState<SessionMode>('ended');
+  const [sessionId, setSessionId] = useState<string | null>(null);
   const [liveCheckins, setLiveCheckins] = useState<LiveCheckin[]>([]);
-  
-  const [loading, setLoading] = useState(false);
+  const [pastSessions, setPastSessions] = useState<PastSession[]>([]);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [sessionLoading, setSessionLoading] = useState(false);
+  const [qrNonce, setQrNonce] = useState<number>(Date.now());
 
-  // 1. Authenticate Lecturer
-  const handleLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!emailInput.trim()) return;
-    localStorage.setItem('liz_lecturer_email', emailInput.trim());
-    setLecturerEmail(emailInput.trim());
-    setAuthError(null);
-  };
+  // Dynamic Token Rotation (15s)
+  useEffect(() => {
+    if (sessionMode === 'ended' || sessionMode === 'paused' || !sessionId) return;
+    const interval = setInterval(() => {
+      const newNonce = Date.now();
+      setQrNonce(newNonce);
+      supabase
+        .from('sessions')
+        .update({ current_qr_token: String(newNonce) })
+        .eq('id', sessionId)
+        .then();
+    }, 15000);
 
-  const handleLogout = () => {
-    localStorage.removeItem('liz_lecturer_email');
-    setLecturerEmail(null);
-  };
+    return () => clearInterval(interval);
+  }, [sessionMode, sessionId]);
 
-  // 2. Load Modules for current lecturer
-  const fetchModules = useCallback(async () => {
-    try {
-      const { data, error } = await supabase
-        .from('modules')
-        .select('*')
-        .order('code', { ascending: true });
-
-      if (error) throw error;
-      setModules(data || []);
-      if (data && data.length > 0 && !selectedModuleId) {
-        setSelectedModuleId(data[0].id);
-      }
-    } catch (err: any) {
-      console.error('Error loading modules:', err);
-    }
-  }, [selectedModuleId]);
-
-  // 3. Load Active Session if available
-  const fetchActiveSession = useCallback(async () => {
+  // Fetch Past Sessions for the Lecturer
+  const loadPastSessions = useCallback(async (teacherId: string) => {
     try {
       const { data, error } = await supabase
         .from('sessions')
         .select('*')
-        .eq('active', true)
-        .order('created_at', { ascending: false })
-        .maybeSingle();
+        .eq('teacher_id', teacherId)
+        .order('started_at', { ascending: false });
 
       if (error) throw error;
-      setActiveSession(data);
-    } catch (err: any) {
-      console.error('Error fetching active session:', err);
+      setPastSessions(data || []);
+    } catch (err) {
+      console.error('Error loading past sessions:', err);
     }
   }, []);
 
-  // 4. Load Live Checkins for active session
-  const fetchCheckins = useCallback(async (sessionId: string) => {
+  // Handle Login Step 1: Verification
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    const cleanId = loginTeacherId.trim().toUpperCase();
+
+    if (!cleanId) {
+      setAuthError('Please enter your Teacher ID.');
+      return;
+    }
+
+    setAuthLoading(true);
+
+    try {
+      const { data: teacher, error } = await supabase
+        .from('teachers')
+        .select('*')
+        .eq('teacher_id', cleanId)
+        .maybeSingle();
+
+      if (error) throw error;
+
+      if (!teacher) {
+        setAuthError('Teacher ID not found. Please register first.');
+        setAuthLoading(false);
+        return;
+      }
+
+      if (teacher.status !== 'approved') {
+        setAuthError('Your account is pending admin approval.');
+        setAuthLoading(false);
+        return;
+      }
+
+      const { data: modData } = await supabase
+        .from('teacher_modules')
+        .select('module_code')
+        .eq('teacher_id', cleanId);
+
+      const mods = modData ? modData.map((m: any) => m.module_code) : [];
+      setAvailableModules(mods);
+      if (mods.length > 0) setSelectedModule(mods[0]);
+
+      setPendingTeacher(teacher);
+      setShowPolicyModal(true);
+    } catch (err: any) {
+      setAuthError(err.message || 'Error logging in.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  // Handle Login Step 2: Accept Policy Agreement
+  const acceptPolicyAndLogin = async () => {
+    if (!pendingTeacher) return;
+
+    setCurrentTeacher(pendingTeacher);
+    setShowPolicyModal(false);
+    setLoginTeacherId('');
+
+    await supabase.from('organiser_logins').insert([
+      {
+        id: generateUUID(),
+        organiser_name: `${pendingTeacher.first_name} ${pendingTeacher.last_name}`,
+        logged_in_at: new Date().toISOString(),
+      },
+    ]);
+
+    loadPastSessions(pendingTeacher.teacher_id);
+  };
+
+  // Handle Lecturer Registration with flexible BR status check & Resend trigger
+  const handleRegisterLecturer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRegStatus(null);
+
+    const cleanName = fullName.trim();
+    const cleanId = schoolId.trim().toUpperCase();
+
+    const modulesList = modulesInput
+      .split(',')
+      .map((m) => m.trim().toUpperCase())
+      .filter((m) => m.length > 0);
+
+    if (!cleanName || !cleanId || modulesList.length === 0) {
+      setRegStatus({ text: 'Please fill out all fields.', type: 'error' });
+      return;
+    }
+
+    setRegLoading(true);
+
+    try {
+      const nameParts = cleanName.split(' ');
+      const firstName = nameParts[0] || '';
+      const lastName = nameParts.slice(1).join(' ') || '';
+
+      const isAutoApproved = /^BR[A-Z0-9]{6}$/.test(cleanId);
+      const approvalStatus = cleanId.startsWith('BR') && isAutoApproved ? 'approved' : 'pending';
+
+      const { error: teacherError } = await supabase.from('teachers').upsert([
+        {
+          teacher_id: cleanId,
+          first_name: firstName,
+          last_name: lastName,
+          status: approvalStatus,
+        },
+      ]);
+
+      if (teacherError) throw teacherError;
+
+      if (modulesList.length > 0) {
+        const moduleRows = modulesList.map((mod) => ({
+          id: generateUUID(),
+          teacher_id: cleanId,
+          module_code: mod,
+        }));
+        await supabase.from('teacher_modules').upsert(moduleRows);
+      }
+
+      // Send email notification via Resend API using Vite environment variable
+      const resendApiKey = import.meta.env.VITE_RESEND_API_KEY;
+      const adminEmail = import.meta.env.VITE_ADMIN_EMAIL || 'delivery@resend.dev';
+
+      if (resendApiKey) {
+        try {
+          await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${resendApiKey}`,
+            },
+            body: JSON.stringify({
+              from: 'onboarding@resend.dev',
+              to: adminEmail,
+              subject: `New Lecturer Registration: ${cleanName} (${cleanId}) - [${approvalStatus.toUpperCase()}]`,
+              html: `<p>A new lecturer has registered on Liz AI Attendance:</p>
+                     <ul>
+                       <li><strong>Name:</strong> ${cleanName}</li>
+                       <li><strong>Teacher ID:</strong> ${cleanId}</li>
+                       <li><strong>Status:</strong> ${approvalStatus}</li>
+                       <li><strong>Modules:</strong> ${modulesList.join(', ')}</li>
+                     </ul>`,
+            }),
+          });
+        } catch (emailErr) {
+          console.error('Failed to trigger email notification:', emailErr);
+        }
+      }
+
+      if (approvalStatus === 'approved') {
+        setRegStatus({ text: 'Registration successful! You can now log in.', type: 'success' });
+        setTimeout(() => setActiveTab('login'), 1500);
+      } else {
+        setRegStatus({ text: 'Your registration is Pending. Awaiting admin approval.', type: 'warning' });
+      }
+
+      setFullName('');
+      setSchoolId('');
+      setModulesInput('');
+    } catch (err: any) {
+      setRegStatus({ text: err.message || 'Error registering.', type: 'error' });
+    } finally {
+      setRegLoading(false);
+    }
+  };
+
+  // Fetch Checkins Stream
+  const fetchCheckins = useCallback(async (sId: string) => {
     try {
       const { data, error } = await supabase
         .from('checkins')
         .select('*, people(full_name, student_number)')
-        .eq('session_id', sessionId)
+        .eq('session_id', sId)
         .order('scanned_at', { ascending: false });
 
       if (error) throw error;
       setLiveCheckins((data as any) || []);
-    } catch (err: any) {
+    } catch (err) {
       console.error('Error fetching checkins:', err);
     }
   }, []);
 
   useEffect(() => {
-    if (lecturerEmail) {
-      fetchModules();
-      fetchActiveSession();
-    }
-  }, [lecturerEmail, fetchModules, fetchActiveSession]);
-
-  // Realtime subscription for attendance logs
-  useEffect(() => {
-    if (!activeSession) {
+    if (!sessionId || sessionMode === 'ended') {
       setLiveCheckins([]);
       return;
     }
 
-    fetchCheckins(activeSession.id);
+    fetchCheckins(sessionId);
 
     const channel = supabase
-      .channel(`organiser_checkins_${activeSession.id}`)
+      .channel(`live_checkins_${sessionId}`)
       .on(
         'postgres_changes',
         {
           event: '*',
           schema: 'public',
           table: 'checkins',
-          filter: `session_id=eq.${activeSession.id}`,
+          filter: `session_id=eq.${sessionId}`,
         },
-        () => {
-          fetchCheckins(activeSession.id);
-        }
+        () => fetchCheckins(sessionId)
       )
       .subscribe();
 
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [activeSession, fetchCheckins]);
+  }, [sessionId, sessionMode, fetchCheckins]);
 
-  // Module actions
-  const handleAddModule = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newModuleCode.trim() || !newModuleName.trim()) return;
-
-    try {
-      const { data, error } = await supabase
-        .from('modules')
-        .insert({
-          code: newModuleCode.trim().toUpperCase(),
-          name: newModuleName.trim(),
-        })
-        .select()
-        .single();
-
-      if (error) throw error;
-
-      setModules((prev) => [...prev, data]);
-      setSelectedModuleId(data.id);
-      setNewModuleCode('');
-      setNewModuleName('');
-    } catch (err: any) {
-      console.error('Error creating module:', err);
-    }
-  };
-
-  // Session actions
+  // Session Management Actions
   const handleStartSession = async () => {
-    if (!selectedModuleId) {
-      alert('Please select or create a module first.');
+    if (!currentTeacher || !selectedModule) {
+      alert('Please select a module first.');
       return;
     }
 
-    const title = sessionNameInput.trim() || 'Class Lecture';
-    setLoading(true);
+    setSessionLoading(true);
 
     try {
-      // Close any existing active sessions
-      await supabase.from('sessions').update({ active: false }).eq('active', true);
+      const newUuid = generateUUID();
+      const teacherFullName = `${currentTeacher.first_name} ${currentTeacher.last_name}`.trim();
+      const initialNonce = String(Date.now());
 
-      // Create new active session
-      const { data, error } = await supabase
-        .from('sessions')
-        .insert({
-          module_id: selectedModuleId,
-          session_name: title,
+      const { error } = await supabase.from('sessions').insert([
+        {
+          id: newUuid,
+          session_name: selectedModule,
+          organiser_name: teacherFullName,
+          module_code: selectedModule,
+          teacher_id: currentTeacher.teacher_id,
+          started_at: new Date().toISOString(),
           active: true,
-        })
-        .select()
-        .single();
+          current_qr_token: initialNonce,
+        },
+      ]);
 
       if (error) throw error;
 
-      setActiveSession(data);
-      setSessionNameInput('');
+      setSessionId(newUuid);
+      setSessionMode('checkin');
+      setQrNonce(Number(initialNonce));
     } catch (err: any) {
-      console.error('Error starting session:', err);
+      alert(`Error starting session: ${err.message || err}`);
     } finally {
-      setLoading(false);
+      setSessionLoading(false);
     }
+  };
+
+  const handlePauseSession = async () => {
+    if (!sessionId) return;
+    setSessionMode('paused');
+    await supabase.from('sessions').update({ active: false }).eq('id', sessionId);
+  };
+
+  const handleCheckoutSession = async () => {
+    if (!sessionId) return;
+    setSessionMode('checkout');
+    setQrNonce(Date.now());
+    await supabase.from('sessions').update({ active: true }).eq('id', sessionId);
   };
 
   const handleEndSession = async () => {
-    if (!activeSession) return;
-    if (!confirm('Are you sure you want to end this attendance session?')) return;
-
-    setLoading(true);
-    try {
-      const { error } = await supabase
+    if (!sessionId) return;
+    if (confirm('Are you sure you want to end this live session?')) {
+      await supabase
         .from('sessions')
-        .update({ active: false })
-        .eq('id', activeSession.id);
+        .update({ active: false, ended_at: new Date().toISOString() })
+        .eq('id', sessionId);
 
-      if (error) throw error;
-      setActiveSession(null);
+      setSessionMode('ended');
+      setSessionId(null);
       setLiveCheckins([]);
+      if (currentTeacher) loadPastSessions(currentTeacher.teacher_id);
+    }
+  };
+
+  const applyNeatSheetFormatting = (worksheet: XLSX.WorkSheet, dataRows: any[]) => {
+    if (!dataRows || dataRows.length === 0) return;
+    const keys = Object.keys(dataRows[0]);
+    const colWidths = keys.map((key) => {
+      const maxValLen = Math.max(...dataRows.map((row) => String(row[key] || '').length));
+      return { wch: Math.max(key.length, maxValLen) + 4 };
+    });
+    worksheet['!cols'] = colWidths;
+  };
+
+  const downloadSessionExcel = async (targetSessionId: string, moduleName: string) => {
+    try {
+      const { data: sessionData } = await supabase
+        .from('sessions')
+        .select('*')
+        .eq('id', targetSessionId)
+        .single();
+
+      const { data: checkinData, error } = await supabase
+        .from('checkins')
+        .select('*, people(full_name, student_number)')
+        .eq('session_id', targetSessionId);
+
+      if (error || !checkinData || checkinData.length === 0) {
+        alert('No attendance data recorded for this session.');
+        return;
+      }
+
+      const startMs = new Date(sessionData?.started_at || Date.now()).getTime();
+      const endMs = sessionData?.ended_at ? new Date(sessionData.ended_at).getTime() : Date.now();
+      const totalSessionMinutes = Math.max(1, Math.round((endMs - startMs) / 60000));
+
+      const rawReportRows = checkinData.map((item: any) => {
+        let attendedMinutes = 0;
+        if (item.scanned_at) {
+          const checkinMs = new Date(item.scanned_at).getTime();
+          const checkoutMs = item.checked_out_at ? new Date(item.checked_out_at).getTime() : endMs;
+          attendedMinutes = Math.max(0, Math.round((checkoutMs - checkinMs) / 60000));
+        }
+
+        const attendancePct = Math.min(100, Math.round((attendedMinutes / totalSessionMinutes) * 100));
+
+        let statusText = 'Absent / Critical';
+        if (attendancePct >= 50) statusText = 'Excellent';
+        else if (attendancePct >= 30) statusText = 'Moderate';
+
+        return {
+          rawPct: attendancePct,
+          'Student Name': item.people?.full_name || 'Unknown',
+          'Student Number': item.people?.student_number || 'N/A',
+          'Module': moduleName,
+          'Check-In Time': item.scanned_at ? new Date(item.scanned_at).toLocaleTimeString() : 'N/A',
+          'Check-Out Time': item.checked_out_at ? new Date(item.checked_out_at).toLocaleTimeString() : 'N/A',
+          'Overall Attendance Percentage': `${attendancePct}%`,
+          'Status': statusText,
+        };
+      });
+
+      rawReportRows.sort((a, b) => b.rawPct - a.rawPct);
+
+      const reportRows = rawReportRows.map((row, idx) => ({
+        '#': idx + 1,
+        'Student Name': row['Student Name'],
+        'Student Number': row['Student Number'],
+        'Module': row['Module'],
+        'Check-In Time': row['Check-In Time'],
+        'Check-Out Time': row['Check-Out Time'],
+        'Overall Attendance Percentage': row['Overall Attendance Percentage'],
+        'Status': row['Status'],
+      }));
+
+      const worksheet = XLSX.utils.json_to_sheet(reportRows);
+      applyNeatSheetFormatting(worksheet, reportRows);
+
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, 'Attendance');
+      XLSX.writeFile(workbook, `${moduleName}_Session_Report.xlsx`, { cellStyles: true });
     } catch (err: any) {
-      console.error('Error ending session:', err);
-    } finally {
-      setLoading(false);
+      alert(`Failed to export report: ${err.message || err}`);
     }
   };
 
-  // Export to Excel
-  const handleExportExcel = () => {
-    if (!liveCheckins.length) {
-      alert('No attendance data available to export.');
-      return;
+  const downloadModuleComprehensiveReport = async (moduleCode: string) => {
+    try {
+      const moduleSessions = pastSessions.filter((s) => s.module_code === moduleCode);
+
+      if (moduleSessions.length === 0) {
+        alert(`No sessions found for module ${moduleCode}.`);
+        return;
+      }
+
+      const sessionIds = moduleSessions.map((s) => s.id);
+      const totalSessionsCount = moduleSessions.length;
+
+      const { data: allCheckins, error: checkinErr } = await supabase
+        .from('checkins')
+        .select('*')
+        .in('session_id', sessionIds);
+
+      if (checkinErr) throw checkinErr;
+
+      const { data: allStudents, error: studentErr } = await supabase
+        .from('people')
+        .select('*');
+
+      if (studentErr) throw studentErr;
+
+      if (!allStudents || allStudents.length === 0) {
+        alert('No students found in the database.');
+        return;
+      }
+
+      const rawAggregatedRows = allStudents.map((student) => {
+        const studentCheckins = (allCheckins || []).filter(
+          (c) => c.person_id === student.id
+        );
+
+        const uniqueSessionsAttended = new Set(studentCheckins.map((c) => c.session_id)).size;
+        const attendancePercentage = Math.round((uniqueSessionsAttended / totalSessionsCount) * 100);
+
+        let performanceStatus = 'Absent / Critical';
+        if (attendancePercentage >= 50) {
+          performanceStatus = 'Excellent';
+        } else if (attendancePercentage >= 30) {
+          performanceStatus = 'Moderate';
+        }
+
+        return {
+          rawPct: attendancePercentage,
+          'Student Name': student.full_name,
+          'Student Number': student.student_number,
+          'Total Sessions Created': totalSessionsCount,
+          'Sessions Attended': uniqueSessionsAttended,
+          'Overall Attendance Percentage': `${attendancePercentage}%`,
+          'Status': performanceStatus,
+        };
+      });
+
+      rawAggregatedRows.sort((a, b) => b.rawPct - a.rawPct);
+
+      const aggregatedRows = rawAggregatedRows.map((row, idx) => ({
+        '#': idx + 1,
+        'Student Name': row['Student Name'],
+        'Student Number': row['Student Number'],
+        'Total Sessions Created': row['Total Sessions Created'],
+        'Sessions Attended': row['Sessions Attended'],
+        'Overall Attendance Percentage': row['Overall Attendance Percentage'],
+        'Status': row['Status'],
+      }));
+
+      const worksheet = XLSX.utils.json_to_sheet(aggregatedRows);
+      applyNeatSheetFormatting(worksheet, aggregatedRows);
+
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(workbook, worksheet, `${moduleCode}_Overview`);
+      XLSX.writeFile(workbook, `${moduleCode}_Comprehensive_Module_Report.xlsx`, { cellStyles: true });
+    } catch (err: any) {
+      alert(`Failed to generate module report: ${err.message || err}`);
     }
-
-    const data = liveCheckins.map((item, idx) => ({
-      '#': idx + 1,
-      'Student Name': item.people?.full_name || 'Unknown',
-      'Student / ID Number': item.people?.student_number || 'N/A',
-      'Check-In Time': item.scanned_at ? new Date(item.scanned_at).toLocaleTimeString() : 'N/A',
-      'Check-Out Time': item.checked_out_at ? new Date(item.checked_out_at).toLocaleTimeString() : 'Pending',
-      'Attendance Status': item.status === 'present' ? 'PRESENT' : 'CHECKED IN (Pending Checkout)',
-    }));
-
-    const worksheet = XLSX.utils.json_to_sheet(data);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, 'Attendance');
-    XLSX.writeFile(workbook, `${activeSession?.session_name || 'Class'}_Attendance.xlsx`);
   };
 
-  const qrScanUrl = activeSession
-    ? `${window.location.origin}/scan?session=${activeSession.id}`
+  const qrScanUrl = sessionId
+    ? `${window.location.origin}/scan?session=${sessionId}&mode=${sessionMode}&t=${qrNonce}`
     : '';
 
   const handleCopyLink = () => {
@@ -288,333 +579,565 @@ export default function Organiser() {
     setTimeout(() => setCopiedLink(false), 2000);
   };
 
-  // -------------------------------------------------------------
-  // Render: Lecturer Login Screen
-  // -------------------------------------------------------------
-  if (!lecturerEmail) {
-    return (
-      <div className="min-h-screen bg-zinc-950 flex flex-col items-center justify-center px-4 py-10">
-        <div className="w-full max-w-md bg-zinc-900 rounded-2xl border border-zinc-800 p-8 shadow-2xl">
-          <div className="flex flex-col items-center mb-8">
-            <div className="w-14 h-14 rounded-2xl bg-navy-500 flex items-center justify-center shadow-lg shadow-navy-500/30 mb-4">
-              <GraduationCap className="w-7 h-7 text-zinc-950" strokeWidth={2} />
+  const pendingCheckoutCount = liveCheckins.filter((c) => !c.checked_out_at).length;
+  const fullyPresentCount = liveCheckins.filter((c) => c.checked_out_at).length;
+
+  return (
+    <div className="min-h-screen bg-[#070b14] text-slate-100 font-sans flex flex-col">
+      <header className="border-b border-slate-800/80 bg-[#0a101d] px-6 py-4 sticky top-0 z-40">
+        <div className="max-w-7xl mx-auto flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-cyan-600/30 border border-cyan-500/40 flex items-center justify-center text-cyan-400">
+              <GraduationCap className="w-5 h-5" />
             </div>
-            <h1 className="text-2xl font-bold text-white tracking-tight">Lecturer Portal</h1>
-            <p className="text-sm text-zinc-400 mt-1">Liz AI Attendance Management</p>
+            <div>
+              <h1 className="font-bold text-base text-white leading-tight">Liz AI</h1>
+              <p className="text-xs text-slate-400">Lecturer Suite</p>
+            </div>
           </div>
 
-          <form onSubmit={handleLogin} className="space-y-4">
-            <div>
-              <label className="block text-xs font-medium text-zinc-300 mb-1.5">Lecturer Email</label>
-              <input
-                type="email"
-                required
-                value={emailInput}
-                onChange={(e) => setEmailInput(e.target.value)}
-                placeholder="lecturer@university.ac.za"
-                className="w-full px-4 py-3 bg-zinc-800 border border-zinc-700 rounded-xl text-white placeholder-zinc-500 focus:outline-none focus:border-navy-500 text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-zinc-300 mb-1.5">Password</label>
-              <input
-                type="password"
-                required
-                value={passwordInput}
-                onChange={(e) => setPasswordInput(e.target.value)}
-                placeholder="••••••••"
-                className="w-full px-4 py-3 bg-zinc-800 border border-zinc-700 rounded-xl text-white placeholder-zinc-500 focus:outline-none focus:border-navy-500 text-sm"
-              />
-            </div>
-
-            {authError && (
-              <p className="text-xs text-red-400 flex items-center gap-1">
-                <AlertCircle className="w-3.5 h-3.5" /> {authError}
-              </p>
+          <div className="flex items-center gap-3">
+            {currentTeacher && (
+              <button
+                onClick={() => {
+                  setCurrentTeacher(null);
+                  setSessionMode('ended');
+                  setSessionId(null);
+                }}
+                className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 text-xs font-semibold border border-rose-500/30 transition"
+              >
+                <LogOut className="w-4 h-4" /> Log Out
+              </button>
             )}
 
             <button
-              type="submit"
-              className="w-full py-3.5 px-6 rounded-xl bg-navy-500 hover:bg-navy-400 text-zinc-950 font-semibold shadow-lg transition text-sm mt-2"
+              onClick={() => navigate('/')}
+              className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 text-slate-300 text-xs font-semibold border border-slate-700/60 transition"
             >
-              Sign In to Dashboard
+              <HomeIcon className="w-4 h-4" /> Home
             </button>
-          </form>
-        </div>
-      </div>
-    );
-  }
-
-  // -------------------------------------------------------------
-  // Render: Main Lecturer Dashboard
-  // -------------------------------------------------------------
-  return (
-    <div className="min-h-screen bg-zinc-950 text-white flex flex-col">
-      {/* Top Header */}
-      <header className="border-b border-zinc-800 bg-zinc-900/50 backdrop-blur-md sticky top-0 z-50 px-6 py-4">
-        <div className="max-w-7xl mx-auto flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-navy-500 flex items-center justify-center">
-              <GraduationCap className="w-5 h-5 text-zinc-950" />
-            </div>
-            <div>
-              <h1 className="font-bold text-lg leading-tight">Liz AI Organiser</h1>
-              <p className="text-xs text-zinc-400">{lecturerEmail}</p>
-            </div>
           </div>
-
-          <button
-            onClick={handleLogout}
-            className="flex items-center gap-2 px-3.5 py-2 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-medium transition"
-          >
-            <LogOut className="w-4 h-4" /> Sign Out
-          </button>
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="max-w-7xl mx-auto w-full p-6 grid grid-cols-1 lg:grid-cols-12 gap-8 flex-1">
-        
-        {/* Left Column: Controls & Module Setup (5 cols) */}
-        <div className="lg:col-span-5 space-y-6">
-          
-          {/* Module Selection */}
-          <div className="bg-zinc-900 rounded-2xl border border-zinc-800 p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-zinc-200 flex items-center gap-2">
-                <BookOpen className="w-4 h-4 text-navy-400" /> Class Modules
-              </h2>
-              <span className="text-xs text-zinc-500">{modules.length} Modules</span>
+      {showPolicyModal && pendingTeacher && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#0d1527] border border-slate-800 rounded-3xl max-w-lg w-full p-8 shadow-2xl space-y-6">
+            <div className="flex items-center gap-3 text-cyan-400">
+              <ShieldCheck className="w-8 h-8 shrink-0" />
+              <h3 className="text-xl font-black text-white">Lecturer Pilot Policy & Guidelines</h3>
             </div>
 
-            {modules.length > 0 ? (
-              <select
-                value={selectedModuleId}
-                onChange={(e) => setSelectedModuleId(e.target.value)}
-                disabled={!!activeSession}
-                className="w-full px-4 py-3 bg-zinc-800 border border-zinc-700 rounded-xl text-white text-sm focus:outline-none focus:border-navy-500 disabled:opacity-50"
-              >
-                {modules.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.code} - {m.name}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <p className="text-xs text-zinc-500">No modules added yet. Add one below.</p>
-            )}
-
-            {/* Add Module Form */}
-            {!activeSession && (
-              <form onSubmit={handleAddModule} className="pt-2 border-t border-zinc-800 space-y-3">
-                <div className="grid grid-cols-3 gap-2">
-                  <input
-                    type="text"
-                    placeholder="Code (e.g. CS101)"
-                    value={newModuleCode}
-                    onChange={(e) => setNewModuleCode(e.target.value)}
-                    className="px-3 py-2 bg-zinc-800/80 border border-zinc-700 rounded-lg text-xs text-white placeholder-zinc-500"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Module Name"
-                    value={newModuleName}
-                    onChange={(e) => setNewModuleName(e.target.value)}
-                    className="col-span-2 px-3 py-2 bg-zinc-800/80 border border-zinc-700 rounded-lg text-xs text-white placeholder-zinc-500"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  className="w-full py-2.5 px-4 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-medium text-xs flex items-center justify-center gap-1.5 transition"
-                >
-                  <Plus className="w-4 h-4" /> Add New Module
-                </button>
-              </form>
-            )}
-          </div>
-
-          {/* Session Controller */}
-          <div className="bg-zinc-900 rounded-2xl border border-zinc-800 p-6 space-y-5">
-            <h2 className="text-sm font-semibold text-zinc-200 flex items-center gap-2">
-              <Clock className="w-4 h-4 text-navy-400" /> Session Controls
-            </h2>
-
-            {!activeSession ? (
-              <div className="space-y-4">
-                <div>
-                  <label className="block text-xs text-zinc-400 mb-1.5">Session Topic / Title</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Week 4: Data Structures"
-                    value={sessionNameInput}
-                    onChange={(e) => setSessionNameInput(e.target.value)}
-                    className="w-full px-4 py-3 bg-zinc-800 border border-zinc-700 rounded-xl text-white placeholder-zinc-500 text-sm focus:outline-none focus:border-navy-500"
-                  />
-                </div>
-
-                <button
-                  onClick={handleStartSession}
-                  disabled={loading || !selectedModuleId}
-                  className="w-full py-3.5 px-6 rounded-xl bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white font-semibold flex items-center justify-center gap-2 shadow-lg shadow-green-600/20 transition text-sm"
-                >
-                  {loading ? (
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                  ) : (
-                    <>
-                      <Play className="w-5 h-5 fill-current" /> Start Attendance Session
-                    </>
-                  )}
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                <div className="p-4 bg-green-950/40 border border-green-800/50 rounded-xl">
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-xs font-semibold text-green-400 uppercase tracking-wider">Session Active</span>
-                    <span className="w-2.5 h-2.5 rounded-full bg-green-500 animate-pulse" />
-                  </div>
-                  <p className="text-base font-bold text-white">{activeSession.session_name}</p>
-                </div>
-
-                <button
-                  onClick={handleEndSession}
-                  disabled={loading}
-                  className="w-full py-3.5 px-6 rounded-xl bg-red-600/20 border border-red-500/30 hover:bg-red-600/30 text-red-400 font-semibold flex items-center justify-center gap-2 transition text-sm"
-                >
-                  {loading ? (
-                    <Loader2 className="w-5 h-5 animate-spin" />
-                  ) : (
-                    <>
-                      <Square className="w-5 h-5 fill-current" /> End Active Session
-                    </>
-                  )}
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Right Column: Live QR Display & Real-Time Attendance Logs (7 cols) */}
-        <div className="lg:col-span-7 space-y-6">
-          
-          {/* Active QR Code Display */}
-          {activeSession ? (
-            <div className="bg-zinc-900 rounded-2xl border border-zinc-800 p-8 flex flex-col items-center text-center shadow-xl">
-              <div className="flex items-center gap-2 mb-2">
-                <QrCode className="w-5 h-5 text-navy-400" />
-                <h3 className="font-bold text-lg text-white">Project QR Code for Students</h3>
-              </div>
-              <p className="text-xs text-zinc-400 mb-6">Students scan this QR code using their phones to check in and out.</p>
-
-              {/* QR Code Graphic */}
-              <div className="p-6 bg-white rounded-2xl shadow-2xl mb-6">
-                <QRCodeSVG value={qrScanUrl} size={240} includeMargin={true} />
-              </div>
-
-              {/* URL Direct Link & Copy */}
-              <div className="w-full max-w-md flex items-center gap-2 p-2 bg-zinc-800/80 border border-zinc-700/80 rounded-xl">
-                <Link2 className="w-4 h-4 text-zinc-400 ml-2 shrink-0" />
-                <input
-                  type="text"
-                  readOnly
-                  value={qrScanUrl}
-                  className="bg-transparent text-xs text-zinc-300 w-full focus:outline-none truncate"
-                />
-                <button
-                  onClick={handleCopyLink}
-                  className="px-3 py-1.5 rounded-lg bg-zinc-700 hover:bg-zinc-600 text-xs font-medium text-white flex items-center gap-1 shrink-0 transition"
-                >
-                  {copiedLink ? <Check className="w-3.5 h-3.5 text-green-400" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedLink ? 'Copied' : 'Copy'}</span>
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div className="bg-zinc-900 rounded-2xl border border-zinc-800 p-12 text-center flex flex-col items-center justify-center">
-              <div className="w-16 h-16 rounded-full bg-zinc-800 flex items-center justify-center mb-4">
-                <QrCode className="w-8 h-8 text-zinc-500" />
-              </div>
-              <h3 className="text-lg font-semibold text-white mb-1">No Active QR Session</h3>
-              <p className="text-sm text-zinc-400 max-w-sm">
-                Start a session on the left panel to display the classroom QR code.
+            <div className="text-xs text-slate-300 space-y-3 leading-relaxed bg-[#060a12] p-4 rounded-xl border border-slate-800/80 max-h-60 overflow-y-auto">
+              <p>
+                <strong className="text-cyan-400">⚠️ Pilot Phase Notice:</strong> This application is currently running in its official pilot phase to test functionality and workflow stability.
+              </p>
+              <p>
+                <strong>Support & Bug Reporting:</strong> Should you experience any issues or bugs, please reach out to the development support team.
+              </p>
+              <p>
+                <strong>1. Data Protection:</strong> You agree to handle student attendance records with strict confidentiality.
               </p>
             </div>
-          )}
 
-          {/* Real-time Attendance Monitor Table */}
-          <div className="bg-zinc-900 rounded-2xl border border-zinc-800 p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-navy-500/10 text-navy-400 flex items-center justify-center">
-                  <Users className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-white text-sm">Live Attendance Log</h3>
-                  <p className="text-xs text-zinc-400">
-                    {liveCheckins.length} {liveCheckins.length === 1 ? 'student' : 'students'} scanned
-                  </p>
-                </div>
-              </div>
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                onClick={() => setShowPolicyModal(false)}
+                className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-400 hover:text-white transition"
+              >
+                Decline
+              </button>
+              <button
+                onClick={acceptPolicyAndLogin}
+                className="px-6 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs transition shadow-lg"
+              >
+                I Accept & Continue
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
-              {liveCheckins.length > 0 && (
-                <button
-                  onClick={handleExportExcel}
-                  className="px-3.5 py-2 rounded-xl bg-green-600/20 border border-green-500/30 hover:bg-green-600/30 text-green-400 font-medium text-xs flex items-center gap-2 transition"
-                >
-                  <FileSpreadsheet className="w-4 h-4" /> Download Excel
-                </button>
-              )}
+      <main className="max-w-7xl mx-auto w-full p-6 flex-1">
+        {!currentTeacher ? (
+          <div className="max-w-md mx-auto space-y-6 pt-8">
+            <div className="flex bg-[#0d1527] p-1 rounded-xl border border-slate-800">
+              <button
+                onClick={() => setActiveTab('login')}
+                className={`flex-1 py-2.5 rounded-lg text-xs font-bold transition flex items-center justify-center gap-2 ${
+                  activeTab === 'login' ? 'bg-cyan-600 text-white shadow-lg' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <LogIn className="w-4 h-4" /> Lecturer Login
+              </button>
+              <button
+                onClick={() => setActiveTab('register')}
+                className={`flex-1 py-2.5 rounded-lg text-xs font-bold transition flex items-center justify-center gap-2 ${
+                  activeTab === 'register' ? 'bg-cyan-600 text-white shadow-lg' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                <UserPlus className="w-4 h-4" /> Register Profile
+              </button>
             </div>
 
-            {/* Attendance Table */}
-            {liveCheckins.length > 0 ? (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-zinc-800 text-zinc-400 font-medium">
-                      <th className="pb-3 pt-2 font-medium">Student</th>
-                      <th className="pb-3 pt-2 font-medium">ID Number</th>
-                      <th className="pb-3 pt-2 font-medium">Check-In</th>
-                      <th className="pb-3 pt-2 font-medium">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-zinc-800/60">
-                    {liveCheckins.map((item) => (
-                      <tr key={item.id} className="hover:bg-zinc-800/30 transition">
-                        <td className="py-3 font-medium text-white">
-                          {item.people?.full_name || 'Unknown Student'}
-                        </td>
-                        <td className="py-3 text-zinc-400">
-                          {item.people?.student_number || 'N/A'}
-                        </td>
-                        <td className="py-3 text-zinc-400">
-                          {item.scanned_at ? new Date(item.scanned_at).toLocaleTimeString() : '—'}
-                        </td>
-                        <td className="py-3">
-                          {item.status === 'present' ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-green-500/10 text-green-400 text-[11px] font-semibold border border-green-500/20">
-                              <CheckCircle2 className="w-3 h-3" /> Present
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-500/10 text-blue-400 text-[11px] font-semibold border border-blue-500/20">
-                              <Clock className="w-3 h-3" /> Checked In
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+            {activeTab === 'login' ? (
+              <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-8 space-y-5 shadow-2xl">
+                <div className="text-center space-y-1">
+                  <h2 className="text-xl font-bold text-white">Welcome Back</h2>
+                  <p className="text-slate-400 text-xs">Enter your Teacher ID to manage sessions.</p>
+                </div>
+
+                <form onSubmit={handleLogin} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                      Teacher ID
+                    </label>
+                    <input
+                      type="text"
+                      value={loginTeacherId}
+                      onChange={(e) => setLoginTeacherId(e.target.value)}
+                      placeholder="e.g. BR123456"
+                      className="w-full px-4 py-3 rounded-xl bg-[#060a12] border border-slate-800 text-white focus:outline-none focus:border-cyan-500 text-sm"
+                      required
+                    />
+                  </div>
+
+                  {authError && (
+                    <div className="p-3 rounded-xl text-xs text-center font-medium bg-rose-500/10 text-rose-400 border border-rose-500/20">
+                      {authError}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={authLoading}
+                    className="w-full py-3 px-4 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold transition text-sm disabled:opacity-50"
+                  >
+                    {authLoading ? 'Verifying...' : 'Log In to Suite'}
+                  </button>
+                </form>
               </div>
             ) : (
-              <div className="py-12 text-center text-zinc-500 text-xs">
-                {activeSession ? 'Waiting for students to scan...' : 'Start a session to record attendance.'}
+              <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-8 space-y-5 shadow-2xl">
+                <div className="text-center space-y-1">
+                  <h2 className="text-xl font-bold text-white">Lecturer Registration</h2>
+                  <p className="text-slate-400 text-xs">Register your details and assigned modules.</p>
+                </div>
+
+                <form onSubmit={handleRegisterLecturer} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                      Full Name
+                    </label>
+                    <input
+                      type="text"
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      className="w-full px-4 py-3 rounded-xl bg-[#060a12] border border-slate-800 text-white focus:outline-none focus:border-cyan-500 text-sm"
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                      Teacher ID
+                    </label>
+                    <input
+                      type="text"
+                      value={schoolId}
+                      onChange={(e) => setSchoolId(e.target.value)}
+                      placeholder="e.g. BR123456"
+                      className="w-full px-4 py-3 rounded-xl bg-[#060a12] border border-slate-800 text-white focus:outline-none focus:border-cyan-500 text-sm"
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                      Modules (Comma Separated)
+                    </label>
+                    <input
+                      type="text"
+                      value={modulesInput}
+                      onChange={(e) => setModulesInput(e.target.value)}
+                      placeholder="e.g. CS101, MATH201"
+                      className="w-full px-4 py-3 rounded-xl bg-[#060a12] border border-slate-800 text-white focus:outline-none focus:border-cyan-500 text-sm"
+                      required
+                    />
+                  </div>
+
+                  {regStatus && (
+                    <div
+                      className={`p-3 rounded-xl text-xs text-center font-medium ${
+                        regStatus.type === 'success'
+                          ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                          : regStatus.type === 'warning'
+                          ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                          : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
+                      }`}
+                    >
+                      {regStatus.text}
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={regLoading}
+                    className="w-full py-3 px-4 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold transition text-sm disabled:opacity-50"
+                  >
+                    {regLoading ? 'Registering...' : 'Submit Profile'}
+                  </button>
+                </form>
               </div>
             )}
           </div>
+        ) : (
+          <div className="space-y-8">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="lg:col-span-7 space-y-6">
+                <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xl">
+                  <div>
+                    <div className="flex items-center gap-2 mb-2">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border ${
+                          sessionMode !== 'ended'
+                            ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                            : 'bg-slate-800 text-slate-400 border-slate-700'
+                        }`}
+                      >
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            sessionMode !== 'ended' ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'
+                          }`}
+                        />
+                        {sessionMode !== 'ended' ? 'Live Attendance Active' : 'Session Inactive'}
+                      </span>
+                    </div>
 
-        </div>
+                    <div className="flex items-center gap-3">
+                      {availableModules.length > 0 && sessionMode === 'ended' ? (
+                        <select
+                          value={selectedModule}
+                          onChange={(e) => setSelectedModule(e.target.value)}
+                          className="bg-[#060a12] border border-slate-700 text-white font-bold text-lg rounded-xl px-3 py-1 focus:outline-none focus:border-cyan-500"
+                        >
+                          {availableModules.map((m) => (
+                            <option key={m} value={m}>
+                              {m}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <h2 className="text-2xl font-extrabold text-white tracking-tight">
+                          {selectedModule || 'No Module Selected'}
+                        </h2>
+                      )}
+                    </div>
+
+                    <p className="text-xs text-slate-400 mt-1">
+                      Lecturer:{' '}
+                      <span className="text-slate-200">
+                        {currentTeacher.first_name} {currentTeacher.last_name}
+                      </span>
+                    </p>
+                  </div>
+
+                  {sessionMode !== 'ended' && (
+                    <button
+                      onClick={handleEndSession}
+                      className="px-4 py-2.5 rounded-xl bg-rose-600/20 border border-rose-500/30 hover:bg-rose-600/30 text-rose-400 font-bold text-xs flex items-center justify-center gap-2 transition shrink-0"
+                    >
+                      <Square className="w-4 h-4 fill-current" /> End Session
+                    </button>
+                  )}
+                </div>
+
+                <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+                    Session Controls
+                  </h3>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <button
+                      onClick={sessionMode === 'ended' ? handleStartSession : () => setSessionMode('checkin')}
+                      disabled={sessionLoading || sessionMode === 'checkin'}
+                      className={`py-4 px-3 rounded-xl font-bold text-xs flex flex-col items-center justify-center gap-2 border transition ${
+                        sessionMode === 'checkin'
+                          ? 'bg-emerald-600/20 border-emerald-500 text-emerald-400 shadow-lg shadow-emerald-950'
+                          : 'bg-[#060a12] border-slate-800 text-slate-300 hover:bg-slate-800/50 hover:border-slate-700'
+                      }`}
+                    >
+                      <Play className="w-5 h-5" />
+                      <span>1. Check-In</span>
+                    </button>
+
+                    <button
+                      onClick={handlePauseSession}
+                      disabled={sessionMode === 'ended' || sessionMode === 'paused'}
+                      className={`py-4 px-3 rounded-xl font-bold text-xs flex flex-col items-center justify-center gap-2 border transition ${
+                        sessionMode === 'paused'
+                          ? 'bg-amber-600/20 border-amber-500 text-amber-400'
+                          : 'bg-[#060a12] border-slate-800 text-slate-300 hover:bg-slate-800/50 hover:border-slate-700 disabled:opacity-30'
+                      }`}
+                    >
+                      <Pause className="w-5 h-5" />
+                      <span>2. Pause</span>
+                    </button>
+
+                    <button
+                      onClick={handleCheckoutSession}
+                      disabled={sessionMode === 'ended' || sessionMode === 'checkout'}
+                      className={`py-4 px-3 rounded-xl font-bold text-xs flex flex-col items-center justify-center gap-2 border transition ${
+                        sessionMode === 'checkout'
+                          ? 'bg-emerald-600/20 border-emerald-500 text-emerald-400 shadow-lg shadow-emerald-950'
+                          : 'bg-[#060a12] border-slate-800 text-slate-300 hover:bg-slate-800/50 hover:border-slate-700 disabled:opacity-30'
+                      }`}
+                    >
+                      <ExternalLink className="w-5 h-5" />
+                      <span>3. Check-Out</span>
+                    </button>
+
+                    <button
+                      onClick={handleEndSession}
+                      disabled={sessionMode === 'ended'}
+                      className="py-4 px-3 rounded-xl font-bold text-xs flex flex-col items-center justify-center gap-2 border bg-[#060a12] border-slate-800 text-slate-300 hover:bg-rose-500/10 hover:border-rose-500/30 hover:text-rose-400 transition disabled:opacity-30"
+                    >
+                      <Square className="w-5 h-5" />
+                      <span>4. End Session</span>
+                    </button>
+                  </div>
+                </div>
+
+                {sessionMode !== 'ended' && sessionId ? (
+                  <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-8 flex flex-col items-center text-center shadow-xl space-y-4">
+                    <div
+                      className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold border ${
+                        sessionMode === 'checkout'
+                          ? 'bg-amber-500/10 text-amber-400 border-amber-500/20'
+                          : 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                      }`}
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      {sessionMode === 'checkin' && 'Class Check-In Active'}
+                      {sessionMode === 'checkout' && 'Class Check-Out Active'}
+                      {sessionMode === 'paused' && 'Session Paused'}
+                    </div>
+
+                    {sessionMode !== 'paused' && (
+                      <p className="text-xs text-slate-400 flex items-center gap-1.5">
+                        <RefreshCw className="w-3.5 h-3.5 text-cyan-400 animate-spin" /> Token auto-rotates every 15 seconds
+                      </p>
+                    )}
+
+                    {sessionMode !== 'paused' ? (
+                      <div className="p-5 bg-white rounded-2xl shadow-2xl border-4 border-slate-800">
+                        <QRCodeSVG value={qrScanUrl} size={210} includeMargin={true} />
+                      </div>
+                    ) : (
+                      <div className="p-16 bg-[#060a12] border border-slate-800 rounded-2xl text-slate-500 text-xs font-medium">
+                        QR Display Paused
+                      </div>
+                    )}
+
+                    <div className="w-full max-w-sm flex items-center gap-2 p-2 bg-[#060a12] border border-slate-800 rounded-xl">
+                      <input
+                        type="text"
+                        readOnly
+                        value={qrScanUrl}
+                        className="bg-transparent text-xs text-slate-400 w-full focus:outline-none truncate px-2"
+                      />
+                      <button
+                        onClick={handleCopyLink}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 flex items-center gap-1 shrink-0 transition"
+                      >
+                        {copiedLink ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        <span>{copiedLink ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-12 text-center text-slate-500 text-xs shadow-xl">
+                    Select a module and click <strong>1. Check-In</strong> to launch attendance screen.
+                  </div>
+                )}
+              </div>
+
+              <div className="lg:col-span-5 space-y-6">
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-5 shadow-xl space-y-1">
+                    <div className="flex items-center gap-2 text-amber-400 text-xs font-bold uppercase tracking-wider">
+                      <Clock className="w-4 h-4" /> CHECKED IN
+                    </div>
+                    <div className="text-3xl font-extrabold text-white">{pendingCheckoutCount}</div>
+                    <p className="text-[11px] text-slate-400">Pending Check-Out</p>
+                  </div>
+
+                  <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-5 shadow-xl space-y-1">
+                    <div className="flex items-center gap-2 text-emerald-400 text-xs font-bold uppercase tracking-wider">
+                      <CheckCircle className="w-4 h-4" /> FULLY PRESENT
+                    </div>
+                    <div className="text-3xl font-extrabold text-white">{fullyPresentCount}</div>
+                    <p className="text-[11px] text-slate-400">Completed both scans</p>
+                  </div>
+                </div>
+
+                <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2 text-slate-200 text-xs font-bold uppercase tracking-wider">
+                      <Users className="w-4 h-4 text-cyan-400" /> Live Attendee Stream
+                    </div>
+                    <span className="px-2.5 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 text-[11px] font-semibold">
+                      Total: {liveCheckins.length}
+                    </span>
+                  </div>
+
+                  {liveCheckins.length > 0 ? (
+                    <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+                      {liveCheckins.map((item) => {
+                        const isCompleted = Boolean(item.checked_out_at);
+                        return (
+                          <div
+                            key={item.id}
+                            className="p-4 rounded-xl bg-[#060a12] border border-slate-800/80 flex items-center justify-between gap-3 hover:border-slate-700 transition"
+                          >
+                            <div>
+                              <h4 className="font-bold text-sm text-white">
+                                {item.people?.full_name || 'Student'}
+                              </h4>
+                              <p className="text-xs text-slate-400 font-mono mt-0.5">
+                                ID: {item.people?.student_number || 'N/A'}
+                              </p>
+                            </div>
+
+                            <div className="flex flex-col items-end gap-1">
+                              <span
+                                className={`px-2.5 py-1 rounded-full text-[10px] font-bold tracking-wider uppercase border ${
+                                  isCompleted
+                                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                                    : 'bg-amber-500/10 text-amber-400 border-amber-500/20'
+                                }`}
+                              >
+                                {isCompleted ? 'Fully Present' : 'Checked In'}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="py-12 text-center text-slate-500 text-xs">
+                      No attendee activity recorded yet.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="bg-[#0d1527] border border-cyan-500/30 rounded-2xl p-6 shadow-xl space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-cyan-600/20 border border-cyan-500/40 flex items-center justify-center text-cyan-400">
+                    <FileSpreadsheet className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-white">Comprehensive Module Reports</h3>
+                    <p className="text-xs text-slate-400">
+                      Download a master spreadsheet containing all sessions created for a chosen module.
+                    </p>
+                  </div>
+                </div>
+
+                {availableModules.length > 0 && (
+                  <div className="flex items-center gap-3">
+                    <select
+                      id="comp-module-select"
+                      className="bg-[#060a12] border border-slate-700 text-white text-xs font-bold rounded-xl px-4 py-2.5 focus:outline-none focus:border-cyan-500"
+                    >
+                      {availableModules.map((m) => (
+                        <option key={m} value={m}>
+                          Module: {m}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      onClick={() => {
+                        const selectEl = document.getElementById('comp-module-select') as HTMLSelectElement;
+                        if (selectEl) downloadModuleComprehensiveReport(selectEl.value);
+                      }}
+                      className="px-4 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs flex items-center gap-2 transition shadow-lg shrink-0"
+                    >
+                      <Download className="w-4 h-4" /> Download Master Spreadsheet
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <History className="w-5 h-5 text-cyan-400" />
+                  <h3 className="text-base font-bold text-white">Individual Session Reports (Daily Logs)</h3>
+                </div>
+                <p className="text-xs text-slate-400">
+                  Select any previous session to download its specific report.
+                </p>
+              </div>
+
+              {pastSessions.length > 0 ? (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-800 text-slate-400 uppercase tracking-wider">
+                        <th className="py-3 px-4">Module</th>
+                        <th className="py-3 px-4">Started At</th>
+                        <th className="py-3 px-4">Status</th>
+                        <th className="py-3 px-4 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60">
+                      {pastSessions.map((s) => (
+                        <tr key={s.id} className="hover:bg-slate-800/30 transition">
+                          <td className="py-3.5 px-4 font-bold text-white">{s.module_code}</td>
+                          <td className="py-3.5 px-4 text-slate-300">
+                            {new Date(s.started_at).toLocaleString()}
+                          </td>
+                          <td className="py-3.5 px-4">
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                s.active
+                                  ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                                  : 'bg-slate-800 text-slate-400'
+                              }`}
+                            >
+                              {s.active ? 'LIVE' : 'ENDED'}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 text-right">
+                            <button
+                              onClick={() => downloadSessionExcel(s.id, s.module_code)}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-600/20 border border-emerald-500/30 hover:bg-emerald-600/30 text-emerald-400 font-semibold text-xs inline-flex items-center gap-1.5 transition"
+                            >
+                              <Download className="w-3.5 h-3.5" /> Download Report
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="text-center py-8 text-xs text-slate-500">
+                  No previous sessions recorded yet.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </main>
     </div>
   );
