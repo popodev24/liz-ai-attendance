@@ -905,7 +905,7 @@ export default function Organiser() {
                     <p className="text-3xl font-black text-white mt-1">{pendingCheckoutCount}</p>
                   </div>
                   <div className="bg-[#0d1527] border border-slate-800 rounded-2xl p-5 shadow-xl">
-                    <p className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Checked Out</p>
+                    <p className="text-slate-400 text-xs font-semibold uppercase tracking-wider">Fully Marked Present</p>
                     <p className="text-3xl font-black text-emerald-400 mt-1">{fullyPresentCount}</p>
                   </div>
                 </div>
@@ -937,7 +937,7 @@ export default function Organiser() {
                                 : 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20'
                             }`}
                           >
-                            {item.checked_out_at ? 'Checked Out' : 'Active'}
+                            {item.checked_out_at ? 'Fully Marked Present' : 'Active'}
                           </span>
                         </div>
                       ))
