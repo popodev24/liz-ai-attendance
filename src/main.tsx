@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+﻿import React, { useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter, Routes, Route, Link } from 'react-router-dom';
 import { supabase } from './lib/supabase';
 import Organiser from './pages/Organiser';
 import Scan from './pages/Scan';
+import Approve from './pages/Approve';
 import './index.css';
 
 function LandingPage() {
@@ -167,6 +168,7 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
         <Route path="/" element={<LandingPage />} />
         <Route path="/organiser" element={<Organiser />} />
         <Route path="/scan" element={<Scan />} />
+        <Route path="/approve" element={<Approve />} />
       </Routes>
     </BrowserRouter>
   </React.StrictMode>
