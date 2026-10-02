@@ -1,4 +1,4 @@
-import { useState } from 'react';
+﻿import { useState } from 'react';
 import { ShieldCheck, Loader2 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 
@@ -15,17 +15,18 @@ export default function PilotAgreement({ teacherId, onAgreed }: Props) {
     setLoading(true);
     setErrorMsg(null);
 
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('teachers')
       .update({
         agreed_to_terms: true,
         agreed_at: new Date().toISOString(),
       })
-      .eq('teacher_id', teacherId);
+      .eq('teacher_id', teacherId)
+      .select('teacher_id');
 
     setLoading(false);
 
-    if (error) {
+    if (error || !data || data.length === 0) {
       console.error('Failed to update terms agreement:', error);
       setErrorMsg('Failed to save your agreement. Please try again.');
     } else {

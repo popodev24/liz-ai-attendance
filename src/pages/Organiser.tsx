@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+﻿import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   GraduationCap,
@@ -70,6 +70,7 @@ export default function Organiser() {
   // Auth State
   const [currentTeacher, setCurrentTeacher] = useState<TeacherProfile | null>(null);
   const [loginTeacherId, setLoginTeacherId] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<'login' | 'register'>('login');
@@ -134,24 +135,37 @@ export default function Organiser() {
     setAuthError(null);
     const cleanId = loginTeacherId.trim().toUpperCase();
 
-    if (!cleanId) {
-      setAuthError('Please enter your Teacher ID.');
+    if (!cleanId || !loginPassword) {
+      setAuthError('Please enter your Teacher ID and password.');
       return;
     }
 
     setAuthLoading(true);
 
     try {
+      const syntheticEmail = `${cleanId.toLowerCase()}@lizai.internal`;
+
+      const { data: authData, error: authErr } = await supabase.auth.signInWithPassword({
+        email: syntheticEmail,
+        password: loginPassword,
+      });
+
+      if (authErr || !authData.user) {
+        setAuthError('Invalid Teacher ID or password.');
+        setAuthLoading(false);
+        return;
+      }
+
       const { data: teacher, error } = await supabase
         .from('teachers')
         .select('*')
-        .eq('teacher_id', cleanId)
+        .eq('user_id', authData.user.id)
         .maybeSingle();
 
       if (error) throw error;
 
       if (!teacher) {
-        setAuthError('Teacher ID not found. Please register first.');
+        setAuthError('No teacher profile linked to this account.');
         setAuthLoading(false);
         return;
       }
@@ -224,9 +238,9 @@ export default function Organiser() {
       const firstName = nameParts[0] || '';
       const lastName = nameParts.slice(1).join(' ') || '';
 
-      const approvalStatus = cleanId.startsWith('BR') ? 'approved' : 'pending';
+      const approvalStatus = 'pending';
 
-      const { error: teacherError } = await supabase.from('teachers').upsert([
+      const { error: teacherError } = await supabase.from('teachers').insert([
         {
           teacher_id: cleanId,
           first_name: firstName,
@@ -235,7 +249,13 @@ export default function Organiser() {
         },
       ]);
 
-      if (teacherError) throw teacherError;
+      if (teacherError) {
+        if (teacherError.code === '23505') {
+          setRegStatus({ text: 'This Teacher ID is already registered. Contact admin.', type: 'error' });
+          return;
+        }
+        throw teacherError;
+      }
 
       if (modulesList.length > 0) {
         const moduleRows = modulesList.map((mod) => ({
@@ -247,7 +267,7 @@ export default function Organiser() {
       }
 
       try {
-        const { error: fnError } = await supabase.functions.invoke('send-teacher-notification', {
+        const { error: fnError } = await supabase.functions.invoke('hyper-handler', {
           body: {
             fullName: cleanName,
             schoolId: cleanId,
@@ -263,12 +283,7 @@ export default function Organiser() {
         console.error('Failed to trigger email notification function:', emailErr);
       }
 
-      if (approvalStatus === 'approved') {
-        setRegStatus({ text: 'Registration successful! You can now log in.', type: 'success' });
-        setTimeout(() => setActiveTab('login'), 1500);
-      } else {
-        setRegStatus({ text: 'Your registration is Pending. Awaiting admin approval.', type: 'warning' });
-      }
+      setRegStatus({ text: 'Your registration is pending. Awaiting admin approval.', type: 'warning' });
 
       setFullName('');
       setSchoolId('');
@@ -613,7 +628,7 @@ export default function Organiser() {
 
             <div className="text-xs text-slate-300 space-y-3 leading-relaxed bg-[#060a12] p-4 rounded-xl border border-slate-800/80 max-h-60 overflow-y-auto">
               <p>
-                <strong className="text-cyan-400">⚠️ Pilot Phase Notice:</strong> This application is currently running in its official pilot phase to test functionality and workflow stability.
+                <strong className="text-cyan-400">âš ï¸ Pilot Phase Notice:</strong> This application is currently running in its official pilot phase to test functionality and workflow stability.
               </p>
               <p>
                 <strong>Support & Bug Reporting:</strong> Should you experience any issues or bugs, please reach out to the development support team.
@@ -679,6 +694,19 @@ export default function Organiser() {
                       type="text"
                       value={loginTeacherId}
                       onChange={(e) => setLoginTeacherId(e.target.value)}
+                      className="w-full px-4 py-3 rounded-xl bg-[#060a12] border border-slate-800 text-white focus:outline-none focus:border-cyan-500 text-sm"
+                      required
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                      Password
+                    </label>
+                    <input
+                      type="password"
+                      value={loginPassword}
+                      onChange={(e) => setLoginPassword(e.target.value)}
                       className="w-full px-4 py-3 rounded-xl bg-[#060a12] border border-slate-800 text-white focus:outline-none focus:border-cyan-500 text-sm"
                       required
                     />
