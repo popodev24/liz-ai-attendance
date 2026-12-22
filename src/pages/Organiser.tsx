@@ -64,6 +64,9 @@ const generateUUID = (): string => {
   });
 };
 
+// TEMPORARY: lets testers register without admin approval. Set to false for the final version.
+const DEMO_MODE = true;
+
 export default function Organiser() {
   const navigate = useNavigate();
 
@@ -85,6 +88,7 @@ export default function Organiser() {
   const [modulesInput, setModulesInput] = useState('');
   const [regStatus, setRegStatus] = useState<{ text: string; type: 'success' | 'warning' | 'error' } | null>(null);
   const [regLoading, setRegLoading] = useState(false);
+  const [regPassword, setRegPassword] = useState('');
 
   // Session & Dynamic QR State
   const [selectedModule, setSelectedModule] = useState('');
@@ -234,6 +238,20 @@ export default function Organiser() {
     setRegLoading(true);
 
     try {
+      if (DEMO_MODE) {
+        const { data, error } = await supabase.functions.invoke('demo-register', {
+          body: { fullName: cleanName, schoolId: cleanId, modulesList, password: regPassword },
+        });
+        if (error || data?.error) throw new Error(data?.error || 'Error registering.');
+
+        setRegStatus({ text: `Registered! You can now log in with Teacher ID ${cleanId} and your password.`, type: 'success' });
+        setFullName('');
+        setSchoolId('');
+        setModulesInput('');
+        setRegPassword('');
+        return;
+      }
+
       const nameParts = cleanName.split(' ');
       const firstName = nameParts[0] || '';
       const lastName = nameParts.slice(1).join(' ') || '';
@@ -774,6 +792,27 @@ export default function Organiser() {
                       required
                     />
                   </div>
+
+                  {DEMO_MODE && (
+                    <>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1">
+                          Create Password
+                        </label>
+                        <input
+                          type="password"
+                          value={regPassword}
+                          onChange={(e) => setRegPassword(e.target.value)}
+                          minLength={6}
+                          className="w-full px-4 py-3 rounded-xl bg-[#060a12] border border-slate-800 text-white focus:outline-none focus:border-cyan-500 text-sm"
+                          required
+                        />
+                      </div>
+                      <div className="p-3 rounded-xl text-xs text-center font-medium bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                        For test purposes only: the final version requires initial approval from an admin.
+                      </div>
+                    </>
+                  )}
 
                   {regStatus && (
                     <div
