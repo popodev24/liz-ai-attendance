@@ -288,7 +288,7 @@ export default function Organiser() {
           teacher_id: cleanId,
           module_code: mod,
         }));
-        await supabase.from('teacher_modules').upsert(moduleRows);
+        await supabase.from('teacher_modules').insert(moduleRows);
       }
 
       try {
@@ -624,7 +624,7 @@ export default function Organiser() {
             {currentTeacher && (
               <button
                 onClick={() => {
-                  setCurrentTeacher(null);
+                  supabase.auth.signOut(); setCurrentTeacher(null);
                   setSessionMode('ended');
                   setSessionId(null);
                 }}
