@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { GraduationCap, ShieldAlert, CheckCircle2, ArrowRight } from 'lucide-react';
 import { supabase } from '../lib/supabase';
+import { claimQr } from '../lib/claimQr';
 
 const generateUUID = (): string => {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -25,6 +26,16 @@ export default function Scan() {
   const [loading, setLoading] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'warning'; text: string } | null>(null);
   const [sessionDetails, setSessionDetails] = useState<{ session_name: string; active: boolean } | null>(null);
+
+  // Swap the live QR token for a ticket as soon as the page opens
+  const token = searchParams.get('t');
+  const [ticket, setTicket] = useState<string | null>(null);
+
+  useEffect(() => {
+    const expired = () => setFeedback({ type: 'error', text: 'QR expired. Scan the one on screen.' });
+    if (!token) { expired(); return; }
+    claimQr(supabase, token).then((t) => (t ? setTicket(t) : expired())).catch(expired);
+  }, [token]);
 
   // Fetch Session details on load
   useEffect(() => {
@@ -52,22 +63,6 @@ export default function Scan() {
     setLoading(true);
 
     try {
-      // 1. Verify Student exists in database
-      const { data: person, error: personErr } = await supabase
-        .from('people')
-        .select('*')
-        .eq('student_number', cleanStudentNumber)
-        .maybeSingle();
-
-      if (personErr || !person) {
-        setFeedback({
-          type: 'error',
-          text: `Student number "${cleanStudentNumber}" not found in database. Please register first.`,
-        });
-        setLoading(false);
-        return;
-      }
-
       // 2. Anti-Proxy Device Check via localStorage
       const deviceKey = `liz_device_session_${sessionId}`;
       const recordedStudentKey = `liz_student_session_${sessionId}`;
@@ -90,86 +85,21 @@ export default function Scan() {
         return;
       }
 
-      // 3. Check existing checkin state for this session & person
-      const { data: existingCheckin } = await supabase
-        .from('checkins')
-        .select('*')
-        .eq('session_id', sessionId)
-        .eq('person_id', person.id)
-        .maybeSingle();
-
-      if (mode === 'checkout') {
-        // CHECK-OUT FLOW
-        if (!existingCheckin) {
-          setFeedback({
-            type: 'error',
-            text: 'No active check-in record found for this session. Please check in first.',
-          });
-          setLoading(false);
-          return;
-        }
-
-        if (existingCheckin.checked_out_at) {
-          setFeedback({
-            type: 'warning',
-            text: `${person.full_name}, you have already checked out of this session!`,
-          });
-          setLoading(false);
-          return;
-        }
-
-        const { error: updateErr } = await supabase
-          .from('checkins')
-          .update({ checked_out_at: new Date().toISOString() })
-          .eq('id', existingCheckin.id);
-
-        if (updateErr) throw updateErr;
-
+      // 3. The database checks the ticket and records attendance
+      if (!ticket) {
+        setFeedback({ type: 'error', text: 'QR expired. Scan the one on screen.' });
+        return;
+      }
+      const { data, error } = await supabase.rpc('check_in', {
+        p_ticket: ticket,
+        p_student_number: cleanStudentNumber,
+        p_mode: mode,
+      });
+      if (error) throw error;
+      setFeedback(data);
+      if (data.type === 'success') {
         localStorage.setItem(recordedStudentKey, cleanStudentNumber);
-        setFeedback({
-          type: 'success',
-          text: `Successfully checked out, ${person.full_name}! Your attendance is fully recorded.`,
-        });
-
-        // Kick student out to home/success page after brief delay
         setTimeout(() => navigate('/'), 4000);
-      } else {
-        // CHECK-IN FLOW
-        if (existingCheckin) {
-          setFeedback({
-            type: 'warning',
-            text: `${person.full_name}, you are already checked in! Do not forget to check out later.`,
-          });
-          setLoading(false);
-          return;
-        }
-
-        // Record fresh check-in
-        const { error: insertErr } = await supabase.from('checkins').insert([
-          {
-            id: generateUUID(),
-            session_id: sessionId,
-            person_id: person.id,
-            scanned_at: new Date().toISOString(),
-            status: 'checked_in',
-            checkin_method: 'qr',
-          },
-        ]);
-
-        if (insertErr) throw insertErr;
-
-        // Lock device to this student for this session
-        localStorage.setItem(recordedStudentKey, cleanStudentNumber);
-
-        setFeedback({
-          type: 'success',
-          text: `You are checked in, ${person.full_name}! Do not forget to check out so you can be marked fully present.`,
-        });
-
-        // Kick student out to confirmation screen after 4 seconds
-        setTimeout(() => {
-          navigate('/');
-        }, 4500);
       }
     } catch (err: any) {
       setFeedback({ type: 'error', text: err.message || 'An error occurred during submission.' });

@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   GraduationCap,
@@ -99,13 +99,13 @@ export default function Organiser() {
   const [pastSessions, setPastSessions] = useState<PastSession[]>([]);
   const [copiedLink, setCopiedLink] = useState(false);
   const [sessionLoading, setSessionLoading] = useState(false);
-  const [qrNonce, setQrNonce] = useState<number>(Date.now());
+  const [qrNonce, setQrNonce] = useState<string>(generateUUID());
 
   // Dynamic Token Rotation (15s)
   useEffect(() => {
     if (sessionMode === 'ended' || sessionMode === 'paused' || !sessionId) return;
     const interval = setInterval(() => {
-      const newNonce = Date.now();
+      const newNonce = generateUUID();
       setQrNonce(newNonce);
       supabase
         .from('sessions')
@@ -368,7 +368,7 @@ export default function Organiser() {
     try {
       const newUuid = generateUUID();
       const teacherFullName = `${currentTeacher.first_name} ${currentTeacher.last_name}`.trim();
-      const initialNonce = String(Date.now());
+      const initialNonce = generateUUID();
 
       const { error } = await supabase.from('sessions').insert([
         {
@@ -387,7 +387,7 @@ export default function Organiser() {
 
       setSessionId(newUuid);
       setSessionMode('checkin');
-      setQrNonce(Number(initialNonce));
+      setQrNonce(initialNonce);
     } catch (err: any) {
       alert(`Error starting session: ${err.message || err}`);
     } finally {
@@ -404,8 +404,9 @@ export default function Organiser() {
   const handleCheckoutSession = async () => {
     if (!sessionId) return;
     setSessionMode('checkout');
-    setQrNonce(Date.now());
-    await supabase.from('sessions').update({ active: true }).eq('id', sessionId);
+    const token = generateUUID();
+    await supabase.from('sessions').update({ active: true, current_qr_token: token }).eq('id', sessionId);
+    setQrNonce(token);
   };
 
   const handleEndSession = async () => {
@@ -945,7 +946,12 @@ export default function Organiser() {
 
                       {sessionMode === 'paused' && (
                         <button
-                          onClick={() => setSessionMode('checkin')}
+                          onClick={async () => {
+                            const token = generateUUID();
+                            await supabase.from('sessions').update({ active: true, current_qr_token: token }).eq('id', sessionId);
+                            setQrNonce(token);
+                            setSessionMode('checkin');
+                          }}
                           className="px-4 py-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-400 font-semibold text-xs flex items-center gap-2 border border-emerald-500/30 transition"
                         >
                           <Play className="w-4 h-4" /> Resume Check-in
