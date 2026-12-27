@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+import React, { useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter, Routes, Route, Link } from 'react-router-dom';
 import { supabase } from './lib/supabase';
@@ -26,33 +26,17 @@ function LandingPage() {
     setLoading(true);
 
     try {
-      // 1. Check if ID already exists in the 'people' table
-      const { data: existingPerson, error: checkError } = await supabase
-        .from('people')
-        .select('student_number')
-        .eq('student_number', personId.trim())
-        .maybeSingle();
-
-      if (checkError) throw checkError;
-
-      if (existingPerson) {
+      // Register through the database, so the people table stays private
+      const { data: isNew, error: regError } = await supabase.rpc('register_student', {
+        p_name: fullName.trim(),
+        p_number: personId.trim(),
+        p_role: role,
+      });
+      if (regError) throw regError;
+      if (!isNew) {
         setMessage({ text: "You're already registered", type: 'error' });
-        setLoading(false);
         return;
       }
-
-      // 2. Insert name & surname into 'people' and ID into 'student_number'
-      const { error: insertError } = await supabase
-        .from('people')
-        .insert([
-          {
-            full_name: fullName.trim(),
-            student_number: personId.trim(),
-            role: role,
-          },
-        ]);
-
-      if (insertError) throw insertError;
 
       // 3. Save profile locally so student can scan QR codes seamlessly
       localStorage.setItem(

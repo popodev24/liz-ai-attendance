@@ -117,6 +117,13 @@ export default function Organiser() {
     return () => clearInterval(interval);
   }, [sessionMode, sessionId]);
 
+  // Tell the database whether this is check-in or check-out
+  useEffect(() => {
+    if (sessionId && (sessionMode === 'checkin' || sessionMode === 'checkout')) {
+      supabase.from('sessions').update({ mode: sessionMode }).eq('id', sessionId).then();
+    }
+  }, [sessionMode, sessionId]);
+
   // Fetch Past Sessions for the Lecturer
   const loadPastSessions = useCallback(async (teacherId: string) => {
     try {
